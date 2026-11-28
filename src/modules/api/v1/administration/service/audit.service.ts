@@ -3,9 +3,12 @@ import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.s
 import { IpLocationService } from '@/modules/system/geolocation/services/ip-location.service';
 import {
   AuditEventDto,
-  AuditEventPageDto,
   AuditSearchQueryDto,
 } from '@/common/models/audit.model';
+import {
+  AuditSummaryDto,
+  AuditSummaryPageDto,
+} from '@/common/models/audit-summary.model';
 
 @Injectable()
 export class AuditAdministrationService {
@@ -14,7 +17,9 @@ export class AuditAdministrationService {
     private readonly ipLocations: IpLocationService,
   ) {}
 
-  public async search(query: AuditSearchQueryDto): Promise<AuditEventPageDto> {
+  public async search(
+    query: AuditSearchQueryDto,
+  ): Promise<AuditSummaryPageDto> {
     const result = await this.queries.query(query, undefined, {
       includeActorUsers: true,
     });
@@ -22,11 +27,11 @@ export class AuditAdministrationService {
       result.data.map(async (event) => {
         const location = await this.ipLocations.resolveIp(event.ipAddress);
 
-        return new AuditEventDto(event, location);
+        return new AuditSummaryDto(event, location);
       }),
     );
 
-    return new AuditEventPageDto(data, result.meta);
+    return new AuditSummaryPageDto(data, result.meta);
   }
 
   public async detail(id: string): Promise<AuditEventDto> {

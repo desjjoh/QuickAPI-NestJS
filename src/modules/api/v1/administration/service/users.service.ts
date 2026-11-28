@@ -12,10 +12,7 @@ import {
 } from '@/config/audit-events.config';
 
 import { RequestContext } from '@/common/store/request-context.store';
-import {
-  PaginationDto,
-  PaginationMeta,
-} from '@/common/models/pagination.model';
+import { PaginationMeta } from '@/common/models/pagination.model';
 
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { UserPaginationOptions } from '@/modules/domain/identity/models/user.model';
@@ -25,6 +22,10 @@ import { UserAdministrationService } from '@/modules/domain/identity/services/us
 import { UserLifecycleService } from '@/modules/domain/identity/services/user-lifecycle.service';
 
 import { UpdateUserAdministrationDto } from '../models/update-user.model';
+import {
+  UserAdministrationSummaryDto,
+  UserAdministrationSummaryPageDto,
+} from '../models/user-summary.model';
 import { UserAdministrationActionDto } from '../models/user-action.model';
 import { UserAdministrationDto } from '@/modules/domain/identity/models/user-administration.model';
 import { assertUserAdministrationVersion } from '@/modules/domain/identity/policies/user-administration-version.policy';
@@ -42,11 +43,11 @@ export class UserAdminService {
 
   public async paginateUsers(
     pageOptions: UserPaginationOptions,
-  ): Promise<PaginationDto<UserAdministrationDto>> {
+  ): Promise<UserAdministrationSummaryPageDto> {
     const [response, itemCount] = await this.userSvc.paginate(pageOptions);
 
-    return new PaginationDto(
-      response.map((e: UserEntity) => new UserAdministrationDto(e)),
+    return new UserAdministrationSummaryPageDto(
+      response.map((user) => new UserAdministrationSummaryDto(user)),
       new PaginationMeta({ pageOptions, itemCount }),
     );
   }

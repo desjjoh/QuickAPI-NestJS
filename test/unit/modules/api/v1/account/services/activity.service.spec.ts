@@ -1,3 +1,4 @@
+import { NotFoundException } from '@nestjs/common';
 import type { AuditEvent } from '@/modules/domain/audit/models/audit-query-result.model';
 import type { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
 import { userFixture } from '@/../test/helpers/identity.fixtures';
@@ -51,6 +52,7 @@ describe('ActivityApiService', () => {
   ) {
     const auditQueries = {
       query: jest.fn().mockResolvedValue(result),
+      findByIdForUserActor: jest.fn(),
     };
     const ipLocations = { resolveIp: jest.fn().mockResolvedValue(location) };
 
@@ -92,28 +94,20 @@ describe('ActivityApiService', () => {
     });
   });
 
-  it('maps events to the shared complete audit representation', async () => {
+  it('maps list events to activity summaries', async () => {
     const { service } = setup();
     const result = await service.findForUser(user, { page: 1, take: 25 });
 
-    expect(result.data[0]).toEqual(
-      expect.objectContaining({
-        id: 'abcdefghijklmnop',
-        domain: 'identity',
-        event: 'identity.profile.updated',
-        actorType: 'admin',
-        actorId: 'administrator-id',
-        subjectType: 'user',
-        subjectId: 'subject-id',
-        resourceType: 'identity.user',
-        resourceId: 'resource-id',
-        occurredAt: new Date('2026-01-02T03:04:05.000Z'),
-        ipAddress: '192.0.2.1',
-        ipLocation: location,
-        userAgent: 'private client',
-        metadata: { administratorNote: 'private' },
-      }),
-    );
+    expect(result.data[0]).toEqual({
+      id: 'abcdefghijklmnop',
+      domain: 'identity',
+      event: 'identity.profile.updated',
+      occurredAt: new Date('2026-01-02T03:04:05.000Z'),
+      ipAddress: '192.0.2.1',
+      browser: 'Unknown',
+      os: 'Unknown',
+      ipLocation: { city: null, regionName: null },
+    });
   });
 
   it('returns standard page metadata', async () => {
@@ -127,6 +121,75 @@ describe('ActivityApiService', () => {
       hasPreviousPage: false,
       hasNextPage: false,
     });
+  });
+
+  it('projects a scoped detail to the Profile activity fields', async () => {
+    const { service, auditQueries, ipLocations } = setup();
+    const ownEvent = event({ actorType: 'user', actorId: user.id });
+    auditQueries.findByIdForUserActor.mockResolvedValue(ownEvent);
+    const resolvedLocation = {
+      city: 'Ottawa',
+      regionName: 'Ontario',
+      regionCode: 'ON',
+      countryName: 'Canada',
+    };
+    ipLocations.resolveIp.mockResolvedValue({
+      ...location,
+      ...resolvedLocation,
+    });
+
+    const result = await service.detail(user, ownEvent.id);
+
+    expect(auditQueries.findByIdForUserActor).toHaveBeenCalledWith(
+      ownEvent.id,
+      user.id,
+    );
+    expect(ipLocations.resolveIp).toHaveBeenCalledWith(ownEvent.ipAddress);
+    expect(result).toEqual({
+      event: ownEvent.event,
+      occurredAt: ownEvent.occurredAt,
+      ipAddress: ownEvent.ipAddress,
+      browser: 'Unknown',
+      browserVersion: null,
+      device: 'Desktop',
+      os: 'Unknown',
+      osVersion: null,
+      ipLocation: resolvedLocation,
+    });
+  });
+
+  it('retains null client and location fields when the activity has no IP or user agent', async () => {
+    const { service, auditQueries, ipLocations } = setup();
+    const ownEvent = event({ ipAddress: null, userAgent: null });
+    auditQueries.findByIdForUserActor.mockResolvedValue(ownEvent);
+    ipLocations.resolveIp.mockResolvedValue({ ...location, ip: null });
+
+    await expect(service.detail(user, ownEvent.id)).resolves.toEqual({
+      event: ownEvent.event,
+      occurredAt: ownEvent.occurredAt,
+      ipAddress: null,
+      browser: null,
+      browserVersion: null,
+      device: null,
+      os: null,
+      osVersion: null,
+      ipLocation: {
+        city: null,
+        regionName: null,
+        regionCode: null,
+        countryName: null,
+      },
+    });
+  });
+
+  it('returns not found before resolving the IP for an unavailable record', async () => {
+    const { service, auditQueries, ipLocations } = setup();
+    auditQueries.findByIdForUserActor.mockResolvedValue(null);
+
+    await expect(service.detail(user, event().id)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(ipLocations.resolveIp).not.toHaveBeenCalled();
   });
 
   it('delegates date-range validation to the audit query service', async () => {

@@ -17,9 +17,9 @@ import {
 import { AuditAdministrationService } from '../service/audit.service';
 import {
   AuditEventDto,
-  AuditEventPageDto,
   AuditSearchQueryDto,
 } from '@/common/models/audit.model';
+import { AuditSummaryPageDto } from '@/common/models/audit-summary.model';
 
 @ApiTags('Audit Administration')
 @ApiBearerAuth('access-token')
@@ -32,13 +32,13 @@ export class AuditAdministrationController {
   @ApiOperation({
     summary: 'Search audit records',
     description:
-      'Returns complete redacted audit events, including request context, metadata, diffs, IP geolocation, and display-only initiating users with current account status. Deleted initiators remain identifiable; missing and non-user actors have no actorUser.',
+      'Returns audit event summaries with location and the current initiating user name when available. Use the audit ID to read the full record.',
   })
-  @ApiOkResponse({ type: AuditEventPageDto })
+  @ApiOkResponse({ type: AuditSummaryPageDto })
   @Permissions(PERMISSION_MATRIX[PermissionDomain.AUDIT].SEARCH_AUDIT)
   public search(
     @Query() query: AuditSearchQueryDto,
-  ): Promise<AuditEventPageDto> {
+  ): Promise<AuditSummaryPageDto> {
     return this.service.search(query);
   }
 

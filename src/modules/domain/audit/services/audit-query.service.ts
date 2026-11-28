@@ -98,6 +98,20 @@ export class AuditQueryService {
     );
   }
 
+  public async findByIdForUserActor(
+    id: string,
+    userId: string,
+    manager: EntityManager = applicationManager(this.repository.manager),
+  ): Promise<AuditEvent | null> {
+    const entity = await this.repository.findByIdForUserActor(
+      manager,
+      id,
+      userId,
+    );
+
+    return entity ? new AuditEvent(entity) : null;
+  }
+
   private async actorUsers(
     ids: readonly (string | null)[],
     manager: EntityManager,

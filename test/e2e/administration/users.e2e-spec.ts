@@ -1,5 +1,6 @@
 import { RequestTransactionService } from '@/modules/system/transactions/services/request-transaction.service';
 import type { INestApplication } from '@nestjs/common';
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getOptionsToken } from '@nestjs/throttler';
 import request from 'supertest';
 import { jest } from '@jest/globals';
@@ -183,6 +184,7 @@ describe('user administration authorization and lifecycle', () => {
   it('allows the exact read permission to list and inspect users', async () => {
     const reader = await register('reader@example.test');
     const target = await register('target@example.test');
+    const { key: avatarKey } = await assignAvatar(target);
     await grant(reader, 'e2e-reader', ['read_users']);
     await suite.dataSource.getRepository(UserSessionEntity).clear();
     const auth = await signIn('reader@example.test');
@@ -190,9 +192,6 @@ describe('user administration authorization and lifecycle', () => {
       .get(ROOT)
       .set(auth)
       .expect(200);
-    expect(list.body.data).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: target.id })]),
-    );
     const detail = await request(app.getHttpServer())
       .get(`${ROOT}/${target.id}`)
       .set(auth)
@@ -200,7 +199,50 @@ describe('user administration authorization and lifecycle', () => {
     expect(detail.body).toMatchObject({
       id: target.id,
       identity: { email: 'target@example.test' },
+      profile: {
+        name: { preferred: null },
+        personal: expect.any(Object),
+        contact: expect.any(Object),
+        region: expect.any(Object),
+        media: { avatar: { storage_key: avatarKey, filename: 'avatar.png' } },
+      },
+      roles: expect.arrayContaining([
+        expect.objectContaining({
+          key: 'user',
+          permissions: expect.any(Array),
+        }),
+      ]),
+      status: { description: expect.any(String) },
+      metadata: expect.any(Object),
+      session: null,
+      updatedAt: expect.any(String),
     });
+    expect(
+      list.body.data.find((item: { id: string }) => item.id === target.id),
+    ).toEqual({
+      id: target.id,
+      createdAt: detail.body.createdAt,
+      version: target.administration_version,
+      identity: { email: 'target@example.test' },
+      profile: {
+        name: {
+          first: target.profile.name.first,
+          last: target.profile.name.last,
+        },
+        media: { avatar: { url: detail.body.profile.media.avatar.url } },
+      },
+      roles: detail.body.roles.map(
+        ({ key, label }: { key: string; label: string }) => ({
+          key,
+          label,
+        }),
+      ),
+      status: { key: target.status.key, label: target.status.label },
+    });
+    expect(
+      list.body.data.find((item: { id: string }) => item.id === reader.id)
+        .profile.media,
+    ).toEqual({ avatar: null });
     await request(app.getHttpServer())
       .patch(`${ROOT}/${target.id}`)
       .set(auth)
@@ -210,6 +252,64 @@ describe('user administration authorization and lifecycle', () => {
         reason_code: 'access_review',
       })
       .expect(403);
+  });
+
+  it('documents the response schemas for list and detail routes', () => {
+    const document = SwaggerModule.createDocument(
+      app,
+      new DocumentBuilder().build(),
+      {
+        deepScanRoutes: true,
+      },
+    );
+    const cases = [
+      [
+        '/api/v1/account/activity',
+        'AccountActivitySummaryPageDto',
+        'AccountActivitySummaryDto',
+        'AccountActivityDetailDto',
+      ],
+      [
+        '/api/v1/administration/audits',
+        'AuditSummaryPageDto',
+        'AuditSummaryDto',
+        'AuditEventDto',
+      ],
+      [
+        ROOT,
+        'UserAdministrationSummaryPageDto',
+        'UserAdministrationSummaryDto',
+        'UserAdministrationDto',
+      ],
+    ];
+
+    for (const [path, page, row, detail] of cases) {
+      expect(document.paths[path]?.get?.responses['200']).toMatchObject({
+        content: {
+          'application/json': {
+            schema: { $ref: `#/components/schemas/${page}` },
+          },
+        },
+      });
+      expect(document.components?.schemas?.[page]).toMatchObject({
+        properties: {
+          data: {
+            type: 'array',
+            items: { $ref: `#/components/schemas/${row}` },
+          },
+          meta: { allOf: [{ $ref: '#/components/schemas/PaginationMeta' }] },
+        },
+      });
+      expect(
+        document.paths[`${path}/{id}`]?.get?.responses['200'],
+      ).toMatchObject({
+        content: {
+          'application/json': {
+            schema: { $ref: `#/components/schemas/${detail}` },
+          },
+        },
+      });
+    }
   });
   it('allows only update_users (or all permissions) to update users', async () => {
     const updater = await register('updater@example.test');
@@ -259,6 +359,11 @@ describe('user administration authorization and lifecycle', () => {
     expect(updated.body).toMatchObject({
       status: { key: 'disabled' },
       roles: [],
+      identity: { email: target.identity.email },
+      profile: { personal: expect.any(Object), region: expect.any(Object) },
+      metadata: expect.any(Object),
+      updatedAt: expect.any(String),
+      version: target.administration_version + 1,
     });
     expect(updated.body.roles).not.toEqual(
       expect.arrayContaining([expect.objectContaining({ id: assigned.id })]),
@@ -813,9 +918,20 @@ describe('user administration authorization and lifecycle', () => {
       .query({ actorId: actor.id })
       .expect(200);
     expect(
-      page.body.data.find((item: { id: string }) => item.id === event.id)
-        .actorUser,
-    ).toEqual(deleted.body.actorUser);
+      page.body.data.find((item: { id: string }) => item.id === event.id),
+    ).toEqual({
+      id: event.id,
+      domain: event.domain,
+      event: event.event,
+      occurredAt: deleted.body.occurredAt,
+      ipAddress: null,
+      browser: null,
+      os: null,
+      ipLocation: { city: null, regionName: null },
+      actorId: actor.id,
+      actorType: AuditActorType.ADMIN,
+      actorUser: { name: active.body.actorUser.name },
+    });
     expect(
       page.body.data.find((item: { id: string }) => item.id === service.id)
         .actorUser,
@@ -825,9 +941,14 @@ describe('user administration authorization and lifecycle', () => {
       .set(auth)
       .expect(200);
     expect(
-      activity.body.data.find((item: { id: string }) => item.id === event.id)
-        .actorUser.id,
-    ).toBe(actor.id);
+      activity.body.data.find((item: { id: string }) => item.id === event.id),
+    ).toMatchObject({
+      actorUser: deleted.body.actorUser,
+      subjectId: subject.id,
+      changes: expect.any(Object),
+      metadata: expect.any(Object),
+      ipLocation: { resolvedAt: expect.any(String), source: 'unknown' },
+    });
     // Exercise the FK fallback only in this disposable database: tombstoning normally retains the row.
     await suite.dataSource.getRepository(UserEntity).delete(actor.id);
     const retained = await suite.dataSource

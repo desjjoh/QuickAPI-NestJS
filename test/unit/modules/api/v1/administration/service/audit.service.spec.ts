@@ -41,7 +41,7 @@ describe(AuditAdministrationService.name, () => {
     updatedAt: new Date(),
   };
 
-  it('maps search responses to the shared complete audit representation', async () => {
+  it('maps search responses to audit summaries', async () => {
     const queries = {
       query: jest.fn().mockResolvedValue({
         data: [unsafeEvent],
@@ -53,16 +53,19 @@ describe(AuditAdministrationService.name, () => {
       ipLocations as never,
     ).search(new AuditSearchQueryDto());
 
-    expect(response.data[0]).toEqual(
-      expect.objectContaining({
-        id: '0123456789abcdef',
-        event: 'user.updated',
-        ipAddress: '203.0.113.10',
-        ipLocation: location,
-        userAgent: 'browser fingerprint',
-        requestId: 'internal-request',
-      }),
-    );
+    expect(response.data[0]).toEqual({
+      id: '0123456789abcdef',
+      domain: 'identity',
+      event: 'user.updated',
+      occurredAt: unsafeEvent.occurredAt,
+      ipAddress: '203.0.113.10',
+      browser: 'Unknown',
+      os: 'Unknown',
+      ipLocation: { city: 'Ottawa', regionName: 'Ontario' },
+      actorId: 'actor-1',
+      actorType: 'user',
+      actorUser: null,
+    });
     expect(ipLocations.resolveIp).toHaveBeenCalledWith('203.0.113.10');
     expect(queries.query).toHaveBeenCalledWith(
       expect.any(AuditSearchQueryDto),
