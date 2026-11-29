@@ -25,6 +25,9 @@ import { UserEntity } from '../entities/user.entity';
 import { UserSessionEntity } from '../entities/session.entity';
 import { SessionRepository } from '../repositories/session.repository';
 
+const refreshWindowStart = (asOf: Date) =>
+  new Date(asOf.getTime() - env.REFRESH_COOKIE_MAX_AGE_DAYS * day);
+
 @Injectable()
 export class RefreshService {
   public constructor(
@@ -150,15 +153,18 @@ export class RefreshService {
     userId: string,
     manager: EntityManager = applicationManager(this.sessionRepo.manager),
   ): Promise<UserSessionEntity[]> {
-    const refreshTokenNotExpiredAfter = new Date(
-      Date.now() - env.REFRESH_COOKIE_MAX_AGE_DAYS * day,
-    );
-
     return this.sessionRepo.findActiveByUser(
       manager,
       userId,
-      refreshTokenNotExpiredAfter,
+      refreshWindowStart(new Date()),
     );
+  }
+
+  public countActiveSessions(
+    asOf: Date,
+    manager: EntityManager = applicationManager(this.sessionRepo.manager),
+  ) {
+    return this.sessionRepo.countActive(manager, refreshWindowStart(asOf));
   }
 
   public async revokeSessionById(

@@ -70,6 +70,67 @@ export class UserRepository extends MutableDomainRepository<UserEntity> {
     });
   }
 
+  public async countForAdministration(
+    manager: EntityManager,
+    priorStart: Date,
+    recentStart: Date,
+    asOf: Date,
+  ) {
+    const counts = await this.getRepository(manager)
+      .createQueryBuilder('user')
+      .innerJoin('user.status', 'status')
+      .select(
+        'COUNT(CASE WHEN status.key != :deletedStatus THEN 1 END)',
+        'total',
+      )
+      .addSelect(
+        `SUM(CASE WHEN user.createdAt >= :recentStart AND user.createdAt < :asOf THEN 1 ELSE 0 END
+          - CASE WHEN status.key = :deletedStatus
+            AND user.metadata.deleted_at >= :recentStart AND user.metadata.deleted_at < :asOf THEN 1 ELSE 0 END)`,
+        'netLast30Days',
+      )
+      .addSelect(
+        `SUM(CASE WHEN user.createdAt >= :priorStart AND user.createdAt < :recentStart THEN 1 ELSE 0 END
+          - CASE WHEN status.key = :deletedStatus
+            AND user.metadata.deleted_at >= :priorStart AND user.metadata.deleted_at < :recentStart THEN 1 ELSE 0 END)`,
+        'netPrior30Days',
+      )
+      .addSelect(
+        'COUNT(CASE WHEN status.key = :activeStatus THEN 1 END)',
+        'eligibleUsers',
+      )
+      .addSelect(
+        'COUNT(CASE WHEN status.key = :activeStatus AND user.metadata.mfa_enabled = TRUE THEN 1 END)',
+        'enabledUsers',
+      )
+      .setParameters({
+        priorStart,
+        recentStart,
+        asOf,
+        activeStatus: ACCOUNT_STATUS_KEYS.ACTIVE,
+        deletedStatus: ACCOUNT_STATUS_KEYS.DELETED,
+      })
+      .getRawOne<{
+        total: string;
+        netLast30Days: string;
+        netPrior30Days: string;
+        enabledUsers: string;
+        eligibleUsers: string;
+      }>();
+
+    return {
+      users: {
+        total: Number(counts?.total ?? 0),
+        netLast30Days: Number(counts?.netLast30Days ?? 0),
+        netPrior30Days: Number(counts?.netPrior30Days ?? 0),
+      },
+      mfa: {
+        enabledUsers: Number(counts?.enabledUsers ?? 0),
+        eligibleUsers: Number(counts?.eligibleUsers ?? 0),
+      },
+    };
+  }
+
   /** Includes tombstones only when explicitly requested for historical snapshots. */
   public findIncludingDeleted(
     manager: EntityManager,

@@ -12,6 +12,7 @@ import {
 import { userFixture } from '@/../test/helpers/identity.fixtures';
 import { ADMINISTRATION_REASON_CODES } from '@/config/administration.config';
 import { UserAdminService } from '@/modules/api/v1/administration/service/users.service';
+import { UserAdministrationSummaryDto } from '@/modules/api/v1/administration/models/user-summary.model';
 import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 import { TransactionLifecycle } from '@/common/helpers/transaction.helper';
 
@@ -94,7 +95,9 @@ describe('UserAdminService', () => {
     expect(userSvc.paginate).toHaveBeenCalledTimes(1);
     expect(userSvc.paginate).toHaveBeenCalledWith(pageOptions);
     expect(result.data).toHaveLength(2);
-    expect(result.data.every((user) => user instanceof UserDto)).toBe(true);
+    expect(
+      result.data.every((user) => user instanceof UserAdministrationSummaryDto),
+    ).toBe(true);
     expect(result.data.map((user) => user.id)).toEqual(['user-1', 'user-2']);
     expect(result.meta).toEqual({
       page: 2,

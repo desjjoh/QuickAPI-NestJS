@@ -46,6 +46,7 @@ describe('AuditQueryService', () => {
       manager,
       query: jest.fn().mockResolvedValue([rows, itemCount]),
       findById: jest.fn(),
+      findByIdForUserActor: jest.fn(),
       findActorUsers: jest.fn().mockResolvedValue([]),
     };
     return {
@@ -196,6 +197,32 @@ describe('AuditQueryService', () => {
     const { service, repository } = setup();
     repository.findById.mockResolvedValue(null);
     await expect(service.findById('missing')).resolves.toBeNull();
+  });
+
+  it('passes the detail scope to the repository without loading actor display data', async () => {
+    const row = { ...entity(), actor_user_id: 'actor-1' } as AuditEventEntity;
+    const { service, repository, manager } = setup();
+    repository.findByIdForUserActor.mockResolvedValueOnce(row);
+    repository.findByIdForUserActor.mockResolvedValueOnce(null);
+
+    await expect(
+      service.findByIdForUserActor(row.id, 'actor-1'),
+    ).resolves.toMatchObject({
+      id: row.id,
+      actorId: 'actor-1',
+      actorUser: null,
+    });
+    await expect(
+      service.findByIdForUserActor(row.id, 'different-user'),
+    ).resolves.toBeNull();
+
+    expect(repository.findByIdForUserActor).toHaveBeenNthCalledWith(
+      1,
+      manager,
+      row.id,
+      'actor-1',
+    );
+    expect(repository.findActorUsers).not.toHaveBeenCalled();
   });
 
   it.each([

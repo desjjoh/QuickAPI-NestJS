@@ -1,11 +1,19 @@
 import { DeepPartial } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
 import { Injectable } from '@nestjs/common';
-import { DataSource, EntityManager, SelectQueryBuilder } from 'typeorm';
+import {
+  And,
+  DataSource,
+  EntityManager,
+  LessThan,
+  MoreThanOrEqual,
+  SelectQueryBuilder,
+} from 'typeorm';
 
 import { DomainRepository } from '@/common/repositories/domain.repository';
 import { AuditSort } from '@/common/models/audit.model';
 import { Order, PaginationOptions } from '@/common/models/pagination.model';
+import { AuditActorType } from '@/config/audit-events.config';
 
 import { AuditEventEntity } from '../entities/audit-event.entity';
 import { AuditQuery } from '../models/audit-query.model';
@@ -44,6 +52,29 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
       .take(pageOptions.take)
       .skip(pageOptions.skip)
       .getManyAndCount();
+  }
+
+  public findByIdForUserActor(
+    manager: EntityManager,
+    id: string,
+    userId: string,
+  ): Promise<AuditEventEntity | null> {
+    return this.getRepository(manager).findOneBy({
+      id,
+      actor_type: AuditActorType.USER,
+      actor_id: userId,
+    });
+  }
+
+  public countUserInitiated(
+    manager: EntityManager,
+    from: Date,
+    to: Date,
+  ): Promise<number> {
+    return this.getRepository(manager).countBy({
+      actor_type: AuditActorType.USER,
+      occurred_at: And(MoreThanOrEqual(from), LessThan(to)),
+    });
   }
 
   /** Batch display projection, deliberately including tombstones and no eager relations. */

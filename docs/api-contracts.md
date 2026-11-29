@@ -29,7 +29,14 @@ The baseline schema contains deletion metadata, and reference seeding supplies t
 
 ## Identity and authentication audit snapshots
 
-Administration audit search, detail, and user-activity responses include a nullable `actorUser` using the shared audit user display model: `id`, `name`, `email`, a minimal avatar (`id`/`url`), and `status` (`key`/`label`). This is current display information, not the actor's identity or permissions at event time. Tombstoned actors retain their ID and name with `status.key = deleted`, their current internal UUID email (`deleted-<uuid>@users.invalid`), and `avatar = null`; the original email is not exposed and deletion state is never inferred from a name or email. Other personal/security fields and internal avatar storage details are not exposed. Existing audit permissions govern this administration-only display information; historical snapshot emails remain redacted.
+The account activity list and administration audit search return summary rows in the usual `{ data, meta }` envelope.
+
+- `GET /api/v1/account/activity` returns `id`, `domain`, `event`, `occurredAt`, `ipAddress`, `browser`, `os`, and an `ipLocation` object with nullable `city` and `regionName`.
+- `GET /api/v1/administration/audits` adds `actorId`, `actorType`, and `actorUser`. When an initiating user can be resolved, `actorUser` contains only their current `name`. Otherwise it is `null`.
+
+`GET /api/v1/account/activity/:id` returns the Profile activity detail with `event`, `occurredAt` (ISO 8601), `ipAddress`, `browser`, `browserVersion`, `device`, `os`, `osVersion`, and an `ipLocation` object containing only `city`, `regionName`, `regionCode`, and `countryName`. IP, parsed client, and location values may be `null`. The caller must have the account activity read permission and must be the initiating user. Missing records and records outside the caller's activity history return the same `404`. Malformed IDs return `422`.
+
+Administration audit detail and administration user activity responses include the full redacted event and a nullable `actorUser` with the current display fields `id`, `name`, `email`, `avatar` (`id`/`url`), and `status` (`key`/`label`). Tombstoned actors retain their ID and name with `status.key = deleted`, their current internal UUID email (`deleted-<uuid>@users.invalid`), and `avatar = null`. Existing audit permissions govern access to this display information. Historical snapshot emails remain redacted.
 
 Audits retain the historical `actorType`/`actorId` independently of a nullable, non-eager foreign-key relationship to the initiating user. User/admin actors link when the user exists; anonymous/service/system actors do not. Tombstoning preserves the link; physical deletion sets only the relationship to null and never deletes the audit or historical actor ID. Display data is explicitly batch-loaded for the requested administration page after audit pagination, without eager user relations or per-event user queries. Missing historical users are not reconstructed automatically.
 
@@ -55,9 +62,22 @@ Profile response snapshots include personal information (email, date of birth, c
 
 Administrator user mutations also accept `Idempotency-Key`: `PATCH /api/v1/administration/users/:id` replays the original `200` user representation, and `POST /api/v1/administration/users/:id/delete` replays bodyless `204` after the target has been deleted. The key includes the administrator and target route; a changed reason/status/role payload conflicts. Update/deletion, the success audit, and the replay record commit together; avatar storage deletion is scheduled transactionally and executed asynchronously after commit. Current authentication and endpoint permissions are checked on every retry. If the administrator deletes their own account or loses the required permission, replay does not bypass that loss of access.
 
+`GET /api/v1/administration/users` returns summaries in the `{ data, meta }` envelope. Each row contains `id`, `createdAt`, `version`, `identity.email`, `profile.name.first`, `profile.name.last`, and `profile.media.avatar` with only `url` or `null`. Each role and the account status contain only `key` and `label`. User detail and successful update responses return the full administration user representation.
+
 Administration user list/detail/update responses include `version`, backed by `users.administration_version`. `PATCH /api/v1/administration/users/:id` and `POST /api/v1/administration/users/:id/delete` require a numeric `expected_version` and a controlled `reason_code`. Missing/invalid revisions fail validation with `422`; stale revisions return `409` before mutation, audit or storage cleanup. Reload and reconcile the user before sending a new action. Successful updates advance the revision exactly once, including accepted no-op actions, and revision changes roll back with failed mutations/audits. Delete compares the current revision under the existing row lock before cleanup. The revision tracks status/role administration, including other application status/role writes through the shared user service; profile edits and sign-in activity do not advance it. Ordinary account/authentication responses remain unchanged. Shared user writes cannot restore an old revision or save unrelated stale root status/role fields.
 
 The baseline initializes administration revisions at 1. Apply all pending migrations before deploying. An identical completed keyed retry still replays the historical response (including its historical version) without checking that old revision against current state. Changed payloads, including a changed expected_version under a completed key, conflict. A failed stale action leaves no replay claim, so a corrected request can retry; current authentication and permissions still apply. Idempotency keys/request IDs are not substitutes for version checks. Administrator replay snapshots retain personal information under the retention/access policy above. Deployment rollback must coordinate client contracts and older writer processes: old versions that do not maintain administration revisions cannot safely coexist with the new concurrency contract.
+
+## User Management summary
+
+`GET /api/v1/administration/metrics/users` requires `read_users` and returns four groups of counts.
+
+- `users.total` counts non-deleted accounts, matching the directory. `users.netLast30Days` and `users.netPrior30Days` each count account creations minus deletions in their respective windows. A deleted account contributes to creations at its original creation time and to deletions at its recorded deletion time.
+- `sessions.active` uses the same rule as the account session list: active sessions with a stored refresh credential and an update time within the configured refresh cookie lifetime. `sessions.usersWithActiveSessions` counts distinct users in that set.
+- `activity.last30Days` and `activity.prior30Days` count user-initiated audit events in the same two windows.
+- `mfa.eligibleUsers` counts accounts with active status. `mfa.enabledUsers` counts MFA-enabled accounts within that population.
+
+Each window spans exactly 30 days (720 hours). The recent window ends at the snapshot time and the prior window ends where the recent window starts. Each includes its start and excludes its end. The portal subtracts the prior count from the recent count for the user and activity comparisons and computes MFA adoption as a percentage.
 
 ## Authentication and request policy
 

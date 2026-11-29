@@ -1,7 +1,6 @@
 import { ApiPlatformAdmin } from '@/common/decorators/platform-admin.decorator';
 import { JwtAuthGuard } from '@/common/guards/jwt.guard';
 import { PermissionsGuard } from '@/common/guards/permission.guard';
-import { PaginationDto } from '@/common/models/pagination.model';
 import {
   PERMISSION_MATRIX,
   PermissionDomain,
@@ -37,6 +36,7 @@ import { throttlePolicies } from '@/config/throttle-policy.config';
 import { Throttle } from '@nestjs/throttler';
 import { UpdateUserAdministrationDto } from '../models/update-user.model';
 import { UserAdministrationActionDto } from '../models/user-action.model';
+import { UserAdministrationSummaryPageDto } from '../models/user-summary.model';
 import { UserAdministrationDto } from '@/modules/domain/identity/models/user-administration.model';
 import { UserActivityAdminService } from '../service/user-activity.service';
 
@@ -61,18 +61,18 @@ export class UserAdministrationController {
   @ApiOperation({
     summary: 'List paginated users',
     description:
-      'Returns paginated user records with identity, profile, roles, permission data and the administration version required for edits/deletion. Supports pagination, sorting and search.',
+      'Returns paginated user summaries with email, name, avatar URL, roles, status, and the administration version required for edits and deletion. Supports sorting and search.',
   })
   @ApiOkResponse({
     description: 'Paginated user records returned successfully.',
-    type: PaginationDto<UserAdministrationDto>,
+    type: UserAdministrationSummaryPageDto,
   })
   @Permissions(
     PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION].READ_USERS,
   )
   public async getPaginatedUsers(
     @Query() pageOptions: UserPaginationOptions,
-  ): Promise<PaginationDto<UserAdministrationDto>> {
+  ): Promise<UserAdministrationSummaryPageDto> {
     return this.svc.paginateUsers(pageOptions);
   }
 
