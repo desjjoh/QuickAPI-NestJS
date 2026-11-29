@@ -33,6 +33,20 @@ export class UserService {
     return this.userRepo.paginate(manager, pageOptions);
   }
 
+  public countForAdministration(
+    priorStart: Date,
+    recentStart: Date,
+    asOf: Date,
+    manager: EntityManager = applicationManager(this.userRepo.manager),
+  ) {
+    return this.userRepo.countForAdministration(
+      manager,
+      priorStart,
+      recentStart,
+      asOf,
+    );
+  }
+
   public findByEmail(
     email: string,
     manager: EntityManager = applicationManager(this.userRepo.manager),

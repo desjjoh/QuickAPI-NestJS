@@ -112,6 +112,14 @@ export class AuditQueryService {
     return entity ? new AuditEvent(entity) : null;
   }
 
+  public countUserInitiated(
+    from: Date,
+    to: Date,
+    manager: EntityManager = applicationManager(this.repository.manager),
+  ): Promise<number> {
+    return this.repository.countUserInitiated(manager, from, to);
+  }
+
   private async actorUsers(
     ids: readonly (string | null)[],
     manager: EntityManager,
