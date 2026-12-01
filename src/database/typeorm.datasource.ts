@@ -30,6 +30,7 @@ import { StorageDeletionIntentEntity } from '@/modules/system/storage-cleanup/en
 import { StorageObjectEntity } from '@/modules/system/storage/entities/storage-object.entity';
 
 // AUDIT EVENTS
+import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 
 import { IdempotencyEntity } from '@/modules/system/idempotency/entities/idempotency.entity';
@@ -78,6 +79,7 @@ const dataSourceOptions: DataSourceOptions = {
     RegistrationTokenEntity,
     // AUDIT MODULE
     AuditEventEntity,
+    AuditDailyTotalEntity,
     IdempotencyEntity,
     EmailIntentEntity,
   ],
