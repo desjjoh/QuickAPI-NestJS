@@ -20,6 +20,8 @@ describe(AuditService.name, () => {
   let repository: {
     create: jest.Mock;
     insert: jest.Mock;
+    query: jest.Mock;
+    transaction: jest.Mock;
     exists: jest.Mock;
   };
   let redaction: AuditRedactionService;
@@ -44,6 +46,10 @@ describe(AuditService.name, () => {
       insert: jest
         .fn()
         .mockResolvedValue({ identifiers: [], generatedMaps: [], raw: [] }),
+      query: jest.fn().mockResolvedValue({}),
+      transaction: jest.fn((work: (manager: EntityManager) => Promise<void>) =>
+        work(repository as unknown as EntityManager),
+      ),
     };
     redaction = new AuditRedactionService();
     context = new RequestContext();
@@ -112,6 +118,11 @@ describe(AuditService.name, () => {
     );
     expect(result).not.toHaveProperty('category');
     expect(repository.insert).toHaveBeenCalledWith(AuditEventEntity, result);
+    expect(repository.transaction).toHaveBeenCalledTimes(1);
+    expect(repository.query).toHaveBeenCalledWith(
+      expect.stringContaining('ON DUPLICATE KEY UPDATE'),
+      [expect.any(String), result?.occurred_at.toISOString().slice(0, 10)],
+    );
   });
 
   it.each(['user', 'admin'] as const)(
@@ -567,6 +578,8 @@ describe(AuditService.name, () => {
 
   it('uses the transaction manager repository when supplied', async () => {
     const transactionRepository = {
+      queryRunner: { isTransactionActive: true },
+      query: jest.fn().mockResolvedValue({}),
       exists: jest.fn().mockResolvedValue(true),
       create: jest.fn((_entity, value) => value as AuditEventEntity),
       insert: jest.fn().mockResolvedValue({}),
@@ -580,6 +593,8 @@ describe(AuditService.name, () => {
       expect.any(Object),
     );
     expect(transactionRepository.insert).toHaveBeenCalledTimes(1);
+    expect(transactionRepository.query).toHaveBeenCalledTimes(1);
+    expect(repository.transaction).not.toHaveBeenCalled();
     expect(repository.insert).not.toHaveBeenCalled();
   });
 
@@ -588,6 +603,7 @@ describe(AuditService.name, () => {
     await expect(service.record(activity)).rejects.toThrow(
       'database unavailable',
     );
+    expect(repository.query).not.toHaveBeenCalled();
   });
 
   it('rejects a payload that remains oversized after redaction', async () => {

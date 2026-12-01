@@ -13,6 +13,8 @@ describe('audit correlation with idempotent execution', () => {
     const store = idempotencyTestStore();
     const idempotency = new IdempotencyService(store.repository);
     const manager = {
+      queryRunner: { isTransactionActive: true },
+      query: jest.fn().mockResolvedValue({}),
       exists: jest.fn().mockResolvedValue(false),
       create: jest.fn((_entity: unknown, value: unknown) => value),
       insert: jest.fn().mockResolvedValue({}),
@@ -56,6 +58,7 @@ describe('audit correlation with idempotent execution', () => {
     );
     expect(keys.slice(0, 2).sort()).toEqual(['first', 'second']);
     expect(keys).toHaveLength(3);
+    expect(manager.query).toHaveBeenCalledTimes(3);
     expect(keys[2]).toBeNull();
     idempotency.onModuleDestroy();
   });

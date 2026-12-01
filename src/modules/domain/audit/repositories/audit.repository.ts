@@ -11,6 +11,8 @@ import {
 } from 'typeorm';
 
 import { DomainRepository } from '@/common/repositories/domain.repository';
+import { generatePrimaryId } from '@/common/helpers/nanoid.helper';
+import { runInTransaction } from '@/common/helpers/transaction.helper';
 import { AuditSort } from '@/common/models/audit.model';
 import { Order, PaginationOptions } from '@/common/models/pagination.model';
 import { AuditActorType } from '@/config/audit-events.config';
@@ -156,8 +158,24 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
 
   public insert(
     manager: EntityManager,
-    entity: QueryDeepPartialEntity<AuditEventEntity>,
-  ) {
-    return manager.insert(AuditEventEntity, entity);
+    entity: AuditEventEntity,
+  ): Promise<void> {
+    const occurredOn = entity.occurred_at.toISOString().slice(0, 10);
+    const append = async (transaction: EntityManager): Promise<void> => {
+      await transaction.insert(
+        AuditEventEntity,
+        entity as QueryDeepPartialEntity<AuditEventEntity>,
+      );
+      await transaction.query(
+        `INSERT INTO audit_daily_totals (id, occurred_on, event_count)
+         VALUES (?, ?, 1)
+         ON DUPLICATE KEY UPDATE event_count = event_count + 1`,
+        [generatePrimaryId(), occurredOn],
+      );
+    };
+
+    return manager.queryRunner?.isTransactionActive
+      ? append(manager)
+      : runInTransaction(manager, append);
   }
 }
