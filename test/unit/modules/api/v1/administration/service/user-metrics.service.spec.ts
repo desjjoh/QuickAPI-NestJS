@@ -1,4 +1,4 @@
-import { UserAdministrationMetricsService } from '@/modules/api/v1/administration/service/user-metrics.service';
+import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 
 describe('UserManagement summary periods', () => {
   it.each([
@@ -26,13 +26,13 @@ describe('UserManagement summary periods', () => {
         .fn()
         .mockResolvedValueOnce(15)
         .mockResolvedValueOnce(10);
-      const service = new UserAdministrationMetricsService(
+      const service = new AdministrationMetricsService(
         { countForAdministration } as never,
         { countActiveSessions } as never,
         { countUserInitiated } as never,
       );
 
-      await expect(service.read(new Date(asOf))).resolves.toEqual({
+      await expect(service.readUsers(new Date(asOf))).resolves.toEqual({
         users,
         sessions,
         activity: { last30Days: 15, prior30Days: 10 },

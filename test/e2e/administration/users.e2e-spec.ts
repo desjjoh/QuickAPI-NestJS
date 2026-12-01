@@ -27,11 +27,12 @@ import {
   StorageService,
   PutStorageObjectInput,
 } from '@/modules/system/storage/types/storage.types';
+import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { UserAdministrationService } from '@/modules/domain/identity/services/user-administration.service';
 import { UserAdminService } from '@/modules/api/v1/administration/service/users.service';
-import { UserAdministrationMetricsService } from '@/modules/api/v1/administration/service/user-metrics.service';
+import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 import { EmailService } from '@/modules/system/email/services/email.service';
 
 import {
@@ -47,6 +48,7 @@ import {
 } from '../../helpers/test-app';
 
 const ROOT = '/api/v1/administration/users';
+const AUDIT_METRICS_PATH = '/api/v1/administration/metrics/audits';
 type Auth = { authorization: string };
 
 class MemoryStorage extends StorageService {
@@ -266,9 +268,9 @@ describe('user administration authorization and lifecycle', () => {
         occurredAt: new Date(occurredAt),
       });
 
-    const metrics = app.get(UserAdministrationMetricsService);
-    const read = metrics.read.bind(metrics);
-    jest.spyOn(metrics, 'read').mockImplementation(() => read(asOf));
+    const metrics = app.get(AdministrationMetricsService);
+    const read = metrics.readUsers.bind(metrics);
+    jest.spyOn(metrics, 'readUsers').mockImplementation(() => read(asOf));
     const server = app.getHttpServer();
     const path = '/api/v1/administration/metrics/users';
     await request(server).get(path).expect(401);
@@ -281,6 +283,80 @@ describe('user administration authorization and lifecycle', () => {
       mfa: { enabledUsers: 1, eligibleUsers: 2 },
     });
     await request(server).get(`${ROOT}/${member.id}`).set(auth).expect(200);
+  });
+
+  it('returns audit metrics only with search_audit and uses inclusive UTC days', async () => {
+    const reader = await register('audit-metrics-reader@example.test');
+    const unrelated = await register('audit-metrics-unrelated@example.test');
+    await grant(reader, 'e2e-audit-metrics-reader', ['search_audit']);
+    await grant(unrelated, 'e2e-audit-metrics-unrelated', [
+      'read_users',
+      'read_audit_detail',
+    ]);
+    const allowed = await signIn('audit-metrics-reader@example.test');
+    const denied = await signIn('audit-metrics-unrelated@example.test');
+    const totals = suite.dataSource.getRepository(AuditDailyTotalEntity);
+    await totals.clear();
+    await totals.insert(
+      totals.create([
+        { occurred_on: '2025-12-01', event_count: 90 },
+        { occurred_on: '2025-12-02', event_count: 4 },
+        { occurred_on: '2026-11-01', event_count: 6 },
+        { occurred_on: '2026-11-02', event_count: 5 },
+        { occurred_on: '2026-11-24', event_count: 8 },
+        { occurred_on: '2026-11-25', event_count: 2 },
+        { occurred_on: '2026-11-26', event_count: 0 },
+        { occurred_on: '2026-12-01', event_count: 3 },
+        { occurred_on: '2026-12-02', event_count: 99 },
+      ]),
+    );
+    const metrics = app.get(AdministrationMetricsService);
+    const read = metrics.readAudits.bind(metrics);
+    const asOf = new Date('2026-11-30T20:30:00-05:00');
+    jest.spyOn(metrics, 'readAudits').mockImplementation(() => read(asOf));
+    const server = app.getHttpServer();
+
+    await request(server).get(AUDIT_METRICS_PATH).expect(401);
+    await request(server).get(AUDIT_METRICS_PATH).set(denied).expect(403);
+    const response = await request(server)
+      .get(AUDIT_METRICS_PATH)
+      .set(allowed)
+      .expect(200);
+    expect(response.body).toEqual({
+      startDate: '2025-12-02',
+      endDate: '2026-12-01',
+      counts: {
+        '2025-12-02': 4,
+        '2026-11-01': 6,
+        '2026-11-02': 5,
+        '2026-11-24': 8,
+        '2026-11-25': 2,
+        '2026-12-01': 3,
+      },
+      totals: { lastYear: 28, last7Days: 5, last30Days: 18 },
+    });
+  });
+
+  it('returns empty audit metrics with a full rolling year on leap day', async () => {
+    const reader = await register('audit-metrics-empty@example.test');
+    await grant(reader, 'e2e-audit-metrics-empty', ['search_audit']);
+    const auth = await signIn('audit-metrics-empty@example.test');
+    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    const metrics = app.get(AdministrationMetricsService);
+    const read = metrics.readAudits.bind(metrics);
+    const asOf = new Date('2024-02-29T12:00:00Z');
+    jest.spyOn(metrics, 'readAudits').mockImplementation(() => read(asOf));
+
+    const response = await request(app.getHttpServer())
+      .get(AUDIT_METRICS_PATH)
+      .set(auth)
+      .expect(200);
+    expect(response.body).toEqual({
+      startDate: '2023-03-01',
+      endDate: '2024-02-29',
+      counts: {},
+      totals: { lastYear: 0, last7Days: 0, last30Days: 0 },
+    });
   });
 
   it('allows the exact read permission to list and inspect users', async () => {
@@ -393,6 +469,18 @@ describe('user administration authorization and lifecycle', () => {
       content: {
         'application/json': {
           schema: { $ref: '#/components/schemas/UserAdministrationMetricsDto' },
+        },
+      },
+    });
+
+    expect(
+      document.paths[AUDIT_METRICS_PATH]?.get?.responses['200'],
+    ).toMatchObject({
+      content: {
+        'application/json': {
+          schema: {
+            $ref: '#/components/schemas/AuditAdministrationMetricsDto',
+          },
         },
       },
     });

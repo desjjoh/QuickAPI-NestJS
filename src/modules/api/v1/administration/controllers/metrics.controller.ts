@@ -10,8 +10,9 @@ import {
   PermissionDomain,
 } from '@/config/permissions.config';
 import { throttlePolicies } from '@/config/throttle-policy.config';
+import { AuditAdministrationMetricsDto } from '../models/audit-metrics.model';
 import { UserAdministrationMetricsDto } from '../models/user-metrics.model';
-import { UserAdministrationMetricsService } from '../service/user-metrics.service';
+import { AdministrationMetricsService } from '../service/metrics.service';
 
 @ApiPlatformAdmin()
 @ApiBearerAuth('access-token')
@@ -19,9 +20,7 @@ import { UserAdministrationMetricsService } from '../service/user-metrics.servic
 @Controller('metrics')
 @Throttle({ default: throttlePolicies.administrationRead })
 export class AdministrationMetricsController {
-  public constructor(
-    private readonly userMetrics: UserAdministrationMetricsService,
-  ) {}
+  public constructor(private readonly metrics: AdministrationMetricsService) {}
 
   @Get('users')
   @ApiOperation({
@@ -34,6 +33,18 @@ export class AdministrationMetricsController {
     PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION].READ_USERS,
   )
   public getUserMetrics(): Promise<UserAdministrationMetricsDto> {
-    return this.userMetrics.read();
+    return this.metrics.readUsers();
+  }
+
+  @Get('audits')
+  @ApiOperation({
+    summary: 'Read Audit log metrics',
+    description:
+      'Returns daily counts and totals for a rolling year ending today in UTC.',
+  })
+  @ApiOkResponse({ type: AuditAdministrationMetricsDto })
+  @Permissions(PERMISSION_MATRIX[PermissionDomain.AUDIT].SEARCH_AUDIT)
+  public getAuditMetrics(): Promise<AuditAdministrationMetricsDto> {
+    return this.metrics.readAudits();
   }
 }

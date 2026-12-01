@@ -3,9 +3,11 @@ import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity
 import { Injectable } from '@nestjs/common';
 import {
   And,
+  Between,
   DataSource,
   EntityManager,
   LessThan,
+  MoreThan,
   MoreThanOrEqual,
   SelectQueryBuilder,
 } from 'typeorm';
@@ -17,6 +19,7 @@ import { AuditSort } from '@/common/models/audit.model';
 import { Order, PaginationOptions } from '@/common/models/pagination.model';
 import { AuditActorType } from '@/config/audit-events.config';
 
+import { AuditDailyTotalEntity } from '../entities/audit-daily-total.entity';
 import { AuditEventEntity } from '../entities/audit-event.entity';
 import { AuditQuery } from '../models/audit-query.model';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
@@ -76,6 +79,20 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
     return this.getRepository(manager).countBy({
       actor_type: AuditActorType.USER,
       occurred_at: And(MoreThanOrEqual(from), LessThan(to)),
+    });
+  }
+
+  public dailyTotals(
+    manager: EntityManager,
+    startDate: string,
+    endDate: string,
+  ): Promise<Pick<AuditDailyTotalEntity, 'occurred_on' | 'event_count'>[]> {
+    return manager.getRepository(AuditDailyTotalEntity).find({
+      select: { occurred_on: true, event_count: true },
+      where: {
+        occurred_on: Between(startDate, endDate),
+        event_count: MoreThan(0),
+      },
     });
   }
 
