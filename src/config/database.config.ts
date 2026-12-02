@@ -13,6 +13,8 @@ function getSslConfig(): MysqlConnectionOptions['ssl'] {
 
 export const typeOrmConfig: TypeOrmModuleOptions = {
   type: 'mysql',
+  timezone: 'Z',
+  dateStrings: ['DATE'],
 
   host: env.DB_HOST,
   port: env.DB_PORT,

@@ -5,6 +5,7 @@ name: quickapi-nestjs-test
 services:
   mysql-test:
     image: mysql:8.4
+    command: ['--default-time-zone=+00:00']
     ports:
       - '127.0.0.1:3308:3306'
     environment:

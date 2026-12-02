@@ -129,6 +129,20 @@ describe('Registration request', () => {
     expect(pending.metadata.email).toBe('person@example.test');
     expect(pending.metadata.password).not.toBe(payload.password);
     expect(pending.consumed_at).toBeNull();
+    const [raw] = await suite.dataSource.query<{ expiry: string }[]>(
+      'SELECT CAST(expires_at AS CHAR) AS expiry FROM registration_tokens WHERE id = ?',
+      [pending.id],
+    );
+    const expiry = response.body.expires_at as string;
+
+    expect(expiry).toMatch(/Z$/);
+    expect(pending.expires_at.getTime()).toBe(
+      Date.parse(raw.expiry.replace(' ', 'T') + 'Z'),
+    );
+    // The database column stores registration expiry to whole seconds.
+    expect(
+      Math.abs(Date.parse(expiry) - pending.expires_at.getTime()),
+    ).toBeLessThan(1000);
     expect(email.messages).toContainEqual(
       expect.objectContaining({
         to: 'person@example.test',

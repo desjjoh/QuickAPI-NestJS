@@ -301,6 +301,7 @@ describe('user administration authorization and lifecycle', () => {
     await totals.clear();
     await totals.insert(
       totals.create([
+        { occurred_on: '2025-11-30', event_count: 91 },
         { occurred_on: '2025-12-01', event_count: 90 },
         { occurred_on: '2025-12-02', event_count: 4 },
         { occurred_on: '2026-11-01', event_count: 6 },
@@ -325,9 +326,10 @@ describe('user administration authorization and lifecycle', () => {
       .set(allowed)
       .expect(200);
     expect(response.body).toEqual({
-      startDate: '2025-12-02',
+      startDate: '2025-12-01',
       endDate: '2026-12-01',
       counts: {
+        '2025-12-01': 90,
         '2025-12-02': 4,
         '2026-11-01': 6,
         '2026-11-02': 5,
@@ -397,7 +399,7 @@ describe('user administration authorization and lifecycle', () => {
       .set(auth)
       .expect(200);
     expect(response.body).toEqual({
-      startDate: '2023-03-01',
+      startDate: '2023-02-28',
       endDate: '2024-02-29',
       counts: {},
       totals: { lastYear: 0, last7Days: 0, last30Days: 0 },

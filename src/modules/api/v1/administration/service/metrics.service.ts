@@ -47,9 +47,8 @@ export class AdministrationMetricsService {
     const start = new Date(end);
 
     start.setUTCFullYear(start.getUTCFullYear() - 1);
-    // Clamp a leap-day anniversary before excluding the anniversary itself.
+    // Clamp a leap-day anniversary to the last day of February.
     if (start.getUTCMonth() !== end.getUTCMonth()) start.setUTCDate(0);
-    start.setUTCDate(start.getUTCDate() + 1);
 
     const startDate = start.toISOString().slice(0, 10);
     const endDate = end.toISOString().slice(0, 10);
@@ -65,7 +64,8 @@ export class AdministrationMetricsService {
 
     for (const { occurred_on: day, event_count: count } of dailyTotals) {
       counts[day] = count;
-      totals.lastYear += count;
+      // The calendar includes the anniversary as an additional tile.
+      if (day > startDate) totals.lastYear += count;
       if (day >= last7Start) totals.last7Days += count;
       if (day >= last30Start) totals.last30Days += count;
     }

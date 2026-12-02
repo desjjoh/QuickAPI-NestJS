@@ -47,6 +47,8 @@ const migrationDirectory = existsSync(sourceMigrationDirectory)
 
 const dataSourceOptions: DataSourceOptions = {
   type: 'mysql',
+  timezone: 'Z',
+  dateStrings: ['DATE'],
   host: env.DB_HOST,
   port: env.DB_PORT,
   username: env.DB_USER,

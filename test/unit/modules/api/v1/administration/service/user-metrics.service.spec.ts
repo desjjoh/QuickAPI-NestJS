@@ -53,8 +53,9 @@ describe('UserManagement summary periods', () => {
 });
 
 describe('Audit log summary periods', () => {
-  it('uses the leap-day anniversary and sums each inclusive window', async () => {
+  it('includes the leap-day anniversary in the chart and preserves summary windows', async () => {
     const dailyTotals = jest.fn().mockResolvedValue([
+      { occurred_on: '2023-02-28', event_count: 9 },
       { occurred_on: '2023-03-01', event_count: 1 },
       { occurred_on: '2024-01-31', event_count: 2 },
       { occurred_on: '2024-02-23', event_count: 3 },
@@ -69,9 +70,10 @@ describe('Audit log summary periods', () => {
     await expect(
       service.readAudits(new Date('2024-02-29T23:59:59Z')),
     ).resolves.toEqual({
-      startDate: '2023-03-01',
+      startDate: '2023-02-28',
       endDate: '2024-02-29',
       counts: {
+        '2023-02-28': 9,
         '2023-03-01': 1,
         '2024-01-31': 2,
         '2024-02-23': 3,
@@ -79,6 +81,6 @@ describe('Audit log summary periods', () => {
       },
       totals: { lastYear: 10, last7Days: 7, last30Days: 9 },
     });
-    expect(dailyTotals).toHaveBeenCalledWith('2023-03-01', '2024-02-29');
+    expect(dailyTotals).toHaveBeenCalledWith('2023-02-28', '2024-02-29');
   });
 });

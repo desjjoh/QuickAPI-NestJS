@@ -50,6 +50,37 @@ describe('audit daily totals', () => {
     return suite.dataSource.getRepository(AuditEventEntity).count();
   }
 
+  it('round-trips UTC timestamps and keeps SQL-generated creation time in UTC', async () => {
+    const occurredAt = '2026-12-01T00:00:00.123Z';
+    const event = await record(occurredAt);
+    const saved = await suite.dataSource
+      .getRepository(AuditEventEntity)
+      .findOneByOrFail({ id: event!.id });
+    const [raw] = await suite.dataSource.query<
+      { occurrence: string; creation: string; utc_now: string }[]
+    >(
+      `SELECT CAST(occurred_at AS CHAR) AS occurrence,
+              CAST(createdAt AS CHAR) AS creation,
+              CAST(UTC_TIMESTAMP(6) AS CHAR) AS utc_now
+         FROM activity_audits WHERE id = ?`,
+      [saved.id],
+    );
+
+    expect(saved.occurred_at.toISOString()).toBe(occurredAt);
+    expect(raw.occurrence).toBe('2026-12-01 00:00:00.123000');
+    expect(saved.createdAt.toISOString()).toBe(
+      new Date(raw.creation.replace(' ', 'T') + 'Z').toISOString(),
+    );
+    const age =
+      Date.parse(raw.utc_now.replace(' ', 'T') + 'Z') -
+      saved.createdAt.getTime();
+    expect(age).toBeGreaterThanOrEqual(0);
+    expect(age).toBeLessThan(30_000);
+    expect(await dailyTotals().find()).toEqual([
+      expect.objectContaining({ occurred_on: '2026-12-01', event_count: 1 }),
+    ]);
+  });
+
   it('counts concurrent writes and buckets backdated events by UTC occurrence day', async () => {
     await Promise.all(
       Array.from({ length: 12 }, () => record('2026-12-01T00:00:00.000Z')),

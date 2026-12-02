@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsDate,
   IsEnum,
@@ -32,6 +32,13 @@ import { AuditEvent } from '@/modules/domain/audit/models/audit-query-result.mod
 import { AuditUserDto } from '@/modules/domain/audit/models/audit-user.model';
 
 type AuditData = Readonly<Record<string, unknown>>;
+
+function parseAuditTimestamp(value: unknown): unknown {
+  const hasOffset =
+    typeof value === 'string' && /T.*(?:Z|[+-]\d{2}:\d{2})$/i.test(value);
+
+  return hasOffset ? new Date(value) : value;
+}
 
 const administrationReasonCodes = new Set<string>(
   Object.values(ADMINISTRATION_REASON_CODES),
@@ -409,13 +416,17 @@ export class AuditSearchQueryDto {
   public readonly actorId?: string;
   @ApiPropertyOptional({ type: String, format: 'date-time' })
   @IsOptional()
-  @Type(() => Date)
-  @IsDate()
+  @Transform(({ value }) => parseAuditTimestamp(value), { toClassOnly: true })
+  @IsDate({
+    message: 'occurredFrom must be a timestamp with an explicit UTC offset',
+  })
   public readonly occurredFrom?: Date;
   @ApiPropertyOptional({ type: String, format: 'date-time' })
   @IsOptional()
-  @Type(() => Date)
-  @IsDate()
+  @Transform(({ value }) => parseAuditTimestamp(value), { toClassOnly: true })
+  @IsDate({
+    message: 'occurredTo must be a timestamp with an explicit UTC offset',
+  })
   public readonly occurredTo?: Date;
   @ApiPropertyOptional({
     enum: AuditSort,
