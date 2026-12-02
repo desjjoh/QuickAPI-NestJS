@@ -51,3 +51,34 @@ describe('UserManagement summary periods', () => {
     },
   );
 });
+
+describe('Audit log summary periods', () => {
+  it('uses the leap-day anniversary and sums each inclusive window', async () => {
+    const dailyTotals = jest.fn().mockResolvedValue([
+      { occurred_on: '2023-03-01', event_count: 1 },
+      { occurred_on: '2024-01-31', event_count: 2 },
+      { occurred_on: '2024-02-23', event_count: 3 },
+      { occurred_on: '2024-02-29', event_count: 4 },
+    ]);
+    const service = new AdministrationMetricsService(
+      {} as never,
+      {} as never,
+      { dailyTotals } as never,
+    );
+
+    await expect(
+      service.readAudits(new Date('2024-02-29T23:59:59Z')),
+    ).resolves.toEqual({
+      startDate: '2023-03-01',
+      endDate: '2024-02-29',
+      counts: {
+        '2023-03-01': 1,
+        '2024-01-31': 2,
+        '2024-02-23': 3,
+        '2024-02-29': 4,
+      },
+      totals: { lastYear: 10, last7Days: 7, last30Days: 9 },
+    });
+    expect(dailyTotals).toHaveBeenCalledWith('2023-03-01', '2024-02-29');
+  });
+});

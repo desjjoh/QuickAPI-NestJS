@@ -9,6 +9,7 @@ import { RequestContext } from '@/common/store/request-context.store';
 
 import {
   AuditActorType,
+  AuditEventDomain,
   AuditSource,
   AuditSubjectType,
   IdentityAuditEvents,
@@ -29,6 +30,7 @@ import {
 } from '@/modules/system/storage/types/storage.types';
 import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
+import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { UserAdministrationService } from '@/modules/domain/identity/services/user-administration.service';
 import { UserAdminService } from '@/modules/api/v1/administration/service/users.service';
@@ -334,6 +336,49 @@ describe('user administration authorization and lifecycle', () => {
         '2026-12-01': 3,
       },
       totals: { lastYear: 28, last7Days: 5, last30Days: 18 },
+    });
+
+    const audit = app.get(AuditService);
+    await audit.record({
+      domain: AuditEventDomain.IDENTITY,
+      event: 'identity.audit_totals.test',
+      actorType: AuditActorType.SYSTEM,
+      source: AuditSource.SERVICE,
+      occurredAt: new Date('2026-12-01T00:00:00Z'),
+      metadata: {},
+    });
+
+    const updated = await request(server)
+      .get(AUDIT_METRICS_PATH)
+      .set(allowed)
+      .expect(200);
+    expect(updated.body).toEqual({
+      ...response.body,
+      counts: { ...response.body.counts, '2026-12-01': 4 },
+      totals: { lastYear: 29, last7Days: 6, last30Days: 19 },
+    });
+  });
+
+  it('returns an error when audit metrics cannot be read and recovers on retry', async () => {
+    const reader = await register('audit-metrics-retry@example.test');
+    await grant(reader, 'e2e-audit-metrics-retry', ['search_audit']);
+    const auth = await signIn('audit-metrics-retry@example.test');
+    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    const dailyTotals = jest
+      .spyOn(app.get(AuditQueryService), 'dailyTotals')
+      .mockRejectedValueOnce(new Error('Audit totals read failed'));
+    const server = app.getHttpServer();
+
+    await request(server).get(AUDIT_METRICS_PATH).set(auth).expect(500);
+    const retry = await request(server)
+      .get(AUDIT_METRICS_PATH)
+      .set(auth)
+      .expect(200);
+
+    expect(dailyTotals).toHaveBeenCalledTimes(2);
+    expect(retry.body).toMatchObject({
+      counts: {},
+      totals: { lastYear: 0, last7Days: 0, last30Days: 0 },
     });
   });
 
