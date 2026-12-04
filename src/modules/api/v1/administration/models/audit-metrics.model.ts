@@ -21,7 +21,7 @@ export class AuditAdministrationMetricsDto {
   @ApiProperty({
     type: 'object',
     description:
-      'Recorded event counts keyed by UTC date. Days without events are omitted.',
+      'Recorded event counts keyed by date in the administrator’s profile time zone. Days without events are omitted.',
     additionalProperties: { type: 'integer', minimum: 1 },
   })
   public readonly counts!: Readonly<Record<string, number>>;

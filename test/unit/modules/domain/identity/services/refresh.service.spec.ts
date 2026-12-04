@@ -51,6 +51,7 @@ describe('RefreshService', () => {
   const user = { id: 'u1', identity: { email: 'user@test.dev' } };
   const session = {
     id: 's1',
+    ip_address: null,
     user,
     token_version: 0,
     active: true,
@@ -75,7 +76,7 @@ describe('RefreshService', () => {
     findActiveByUser: jest.fn(),
   };
   const requestContext = { get: jest.fn() };
-  const ipLocation = { resolve: jest.fn() };
+  const ipLocation = { resolveIp: jest.fn() };
   const res = { cookie: jest.fn(), clearCookie: jest.fn() };
 
   let service: RefreshService;
@@ -161,8 +162,7 @@ describe('RefreshService', () => {
         refresh: 3,
         session: expect.objectContaining({
           id: 'supplied',
-          token_version: 5,
-          refresh: 'refresh-hash',
+          ipAddress: null,
         }),
       }),
     );
@@ -187,7 +187,7 @@ describe('RefreshService', () => {
       active: true,
       refresh: null,
     });
-    expect(ipLocation.resolve).not.toHaveBeenCalled();
+    expect(ipLocation.resolveIp).not.toHaveBeenCalled();
     expectIssuedFromSession('new-session', 1);
     expect(result.access_token).toBe('access');
   });
@@ -196,7 +196,7 @@ describe('RefreshService', () => {
     await service.issueTokens(user as never, res as never);
 
     expect(requestContext.get).toHaveBeenCalledWith('sessionId');
-    expect(ipLocation.resolve).not.toHaveBeenCalled();
+    expect(ipLocation.resolveIp).not.toHaveBeenCalled();
     expect(manager.create).toHaveBeenCalledWith(UserSessionEntity, {
       user,
       refresh: null,
@@ -205,7 +205,7 @@ describe('RefreshService', () => {
     });
   });
 
-  it('persists request session information with null location fields when geolocation is unresolved', async () => {
+  it('saves request metadata and the IP only when no location is resolved', async () => {
     const req = {
       ip: '203.0.113.10',
       socket: {},
@@ -219,16 +219,16 @@ describe('RefreshService', () => {
       ),
     };
 
-    ipLocation.resolve.mockResolvedValue(null);
+    ipLocation.resolveIp.mockResolvedValue(null);
 
-    await service.issueTokens(
+    const result = await service.issueTokens(
       user as never,
       res as never,
       undefined,
       req as never,
     );
 
-    expect(ipLocation.resolve).toHaveBeenCalledWith(req);
+    expect(ipLocation.resolveIp).toHaveBeenCalledWith('203.0.113.10');
     expect(manager.create).toHaveBeenCalledWith(
       UserSessionEntity,
       expect.objectContaining({
@@ -240,82 +240,52 @@ describe('RefreshService', () => {
         ip_address: '203.0.113.10',
         user_agent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/126.0',
         origin: 'https://app.test.dev',
-        location: {
-          country_code: null,
-          country_name: null,
-          region_code: null,
-          region_name: null,
-          city: null,
-          source: null,
-          resolved_at: null,
-        },
       }),
     );
+    expect(manager.create.mock.calls[0][1]).not.toHaveProperty('location');
+    expect(result).toMatchObject({ session: { city: null, regionCode: null } });
   });
 
-  it('persists every field from a fully resolved geolocation', async () => {
-    const req = { ip: '8.8.8.8', socket: {}, get: jest.fn() };
+  it('adds the resolved location to the DTO without writing it to the session', async () => {
+    const ip = '8.8.8.8';
+    const req = { ip, socket: {}, get: jest.fn() };
     const resolvedAt = new Date('2026-07-27T12:00:00.000Z');
-
-    ipLocation.resolve.mockResolvedValue({
+    const location = {
       countryCode: 'US',
       countryName: 'United States',
       regionCode: 'CA',
       regionName: 'California',
       city: 'Mountain View',
+    };
+    ipLocation.resolveIp.mockResolvedValue({
+      ...location,
+      ip,
       source: 'maxmind',
       resolvedAt,
     });
 
-    await service.issueTokens(
+    const result = await service.issueTokens(
       user as never,
       res as never,
       undefined,
       req as never,
     );
 
-    expect(manager.create).toHaveBeenCalledWith(
+    expect(ipLocation.resolveIp).toHaveBeenCalledTimes(1);
+    expect(ipLocation.resolveIp).toHaveBeenCalledWith(ip);
+    expect(manager.create.mock.calls[0][1]).not.toHaveProperty('location');
+    expect(manager.save).toHaveBeenLastCalledWith(
       UserSessionEntity,
-      expect.objectContaining({
-        location: {
-          country_code: 'US',
-          country_name: 'United States',
-          region_code: 'CA',
-          region_name: 'California',
-          city: 'Mountain View',
-          source: 'maxmind',
-          resolved_at: resolvedAt,
-        },
-      }),
+      expect.objectContaining({ ip_address: ip }),
     );
-  });
-
-  it('falls back to null for each missing optional location property', async () => {
-    const req = { ip: '8.8.4.4', socket: {}, get: jest.fn() };
-
-    ipLocation.resolve.mockResolvedValue({});
-
-    await service.issueTokens(
-      user as never,
-      res as never,
-      undefined,
-      req as never,
-    );
-
-    expect(manager.create).toHaveBeenCalledWith(
-      UserSessionEntity,
-      expect.objectContaining({
-        location: {
-          country_code: null,
-          country_name: null,
-          region_code: null,
-          region_name: null,
-          city: null,
-          source: null,
-          resolved_at: null,
-        },
-      }),
-    );
+    expect(result).toMatchObject({
+      session: {
+        ...location,
+        ipAddress: ip,
+        locationSource: 'maxmind',
+        locationResolvedAt: resolvedAt.toISOString(),
+      },
+    });
   });
 
   it('revokes a session and clears its refresh cookie', async () => {

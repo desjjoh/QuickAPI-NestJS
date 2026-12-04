@@ -110,7 +110,7 @@ describe('account activity', () => {
           ipAddress: '192.0.2.1',
           browser: 'Chrome',
           os: 'Windows',
-          ipLocation: { city: null, regionName: null },
+          ipLocation: { city: null, regionName: null, regionCode: null },
         },
       ],
       meta: {

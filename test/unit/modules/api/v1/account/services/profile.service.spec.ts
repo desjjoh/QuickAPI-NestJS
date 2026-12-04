@@ -5,6 +5,7 @@ import { BadRequestException } from '@nestjs/common';
 import type { AuditService } from '@/modules/domain/audit/services/audit.service';
 import type { ImageService } from '@/modules/domain/media/services/image.service';
 import type { LibraryReferenceService } from '@/modules/domain/library/services/library-reference.service';
+import { SessionDto } from '@/modules/domain/identity/models/user.model';
 import type { UserService } from '@/modules/domain/identity/services/user.service';
 import { IdentityAuditEvents } from '@/config/audit-events.config';
 import {
@@ -23,6 +24,7 @@ describe('ProfileApiService audit mutations', () => {
     const userSvc = { updateUser: jest.fn(), transaction: jest.fn() };
     const service = new ProfileApiService(
       userSvc as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,
@@ -83,6 +85,10 @@ describe('ProfileApiService audit mutations', () => {
         imgSvc as unknown as ImageService,
         regionRepo as unknown as LibraryReferenceService,
         audit as unknown as AuditService,
+        {
+          toSessionDto: async (current: typeof session) =>
+            new SessionDto(current, null),
+        } as never,
       ),
       manager,
       lifecycle,

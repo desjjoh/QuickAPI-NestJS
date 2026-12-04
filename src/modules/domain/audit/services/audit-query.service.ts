@@ -120,12 +120,28 @@ export class AuditQueryService {
     return this.repository.countUserInitiated(manager, from, to);
   }
 
-  public dailyTotals(
-    startDate: string,
-    endDate: string,
+  public rollingTotals(
+    lastYearStart: Date,
+    last30Start: Date,
+    last7Start: Date,
+    asOf: Date,
     manager: EntityManager = applicationManager(this.repository.manager),
   ) {
-    return this.repository.dailyTotals(manager, startDate, endDate);
+    return this.repository.rollingTotals(
+      manager,
+      lastYearStart,
+      last30Start,
+      last7Start,
+      asOf,
+    );
+  }
+
+  public calendarTotals(
+    timeZone: string,
+    asOf: Date,
+    manager: EntityManager = applicationManager(this.repository.manager),
+  ) {
+    return this.repository.calendarTotals(manager, timeZone, asOf);
   }
 
   private async actorUsers(

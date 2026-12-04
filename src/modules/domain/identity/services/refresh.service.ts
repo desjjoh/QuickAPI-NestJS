@@ -21,6 +21,7 @@ import { day } from '@/common/constants/milliseconds.constants';
 import { env } from '@/config/environment.config';
 
 import { JWTDto } from '../models/jwt.model';
+import { SessionDto } from '../models/user.model';
 import { UserEntity } from '../entities/user.entity';
 import { UserSessionEntity } from '../entities/session.entity';
 import { SessionRepository } from '../repositories/session.repository';
@@ -89,6 +90,7 @@ export class RefreshService {
     );
     const accessToken = this.tokenSvc.decode(tokens.access_token);
     const refreshToken = this.tokenSvc.decode(tokens.refresh_token);
+    const sessionDto = await this.toSessionDto(updatedSession);
 
     res.cookie(
       getRefreshCookieName(),
@@ -102,8 +104,16 @@ export class RefreshService {
       iat: accessToken.iat,
       exp: accessToken.exp,
       user,
-      session: updatedSession,
+      session: sessionDto,
     });
+  }
+
+  public async toSessionDto(session: UserSessionEntity): Promise<SessionDto> {
+    const location = session.ip_address
+      ? await this.ipLocation.resolveIp(session.ip_address)
+      : null;
+
+    return new SessionDto(session, location);
   }
 
   public async revokeTokens(
@@ -211,7 +221,6 @@ export class RefreshService {
     manager: EntityManager,
   ): Promise<UserSessionEntity> {
     const info = createSessionInfoFromRequest(req);
-    const location = req ? await this.ipLocation.resolve(req) : null;
     const session = this.sessionRepo.instantiate(manager, {
       user,
       refresh: null,
@@ -227,15 +236,6 @@ export class RefreshService {
             ip_address: info.ip_address,
             user_agent: info.user_agent,
             origin: info.origin,
-            location: {
-              country_code: location?.countryCode ?? null,
-              country_name: location?.countryName ?? null,
-              region_code: location?.regionCode ?? null,
-              region_name: location?.regionName ?? null,
-              city: location?.city ?? null,
-              source: location?.source ?? null,
-              resolved_at: location?.resolvedAt ?? null,
-            },
           }
         : {}),
     });

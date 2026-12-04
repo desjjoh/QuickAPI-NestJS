@@ -28,6 +28,7 @@ import {
   StorageService,
   PutStorageObjectInput,
 } from '@/modules/system/storage/types/storage.types';
+import { TimezoneEntity } from '@/modules/domain/library/entities/time-zone.entity';
 import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
@@ -103,7 +104,10 @@ describe('user administration authorization and lifecycle', () => {
   });
   afterAll(async () => teardownTestSuite(suite));
 
-  async function register(address: string): Promise<UserEntity> {
+  async function register(
+    address: string,
+    timezoneId?: string,
+  ): Promise<UserEntity> {
     const agent = request.agent(app.getHttpServer());
     const csrf = await acquireCsrf(agent);
     const pending = await agent
@@ -111,6 +115,7 @@ describe('user administration authorization and lifecycle', () => {
       .set('x-csrf-token', csrf)
       .send({
         ...(await registrationPayload(suite.dataSource)),
+        ...(timezoneId && { timezone_id: timezoneId }),
         email: address,
       })
       .expect(201);
@@ -287,36 +292,58 @@ describe('user administration authorization and lifecycle', () => {
     await request(server).get(`${ROOT}/${member.id}`).set(auth).expect(200);
   });
 
-  it('returns audit metrics only with search_audit and uses inclusive UTC days', async () => {
+  it('requires search_audit and groups calendar tiles by the saved time zone', async () => {
     const reader = await register('audit-metrics-reader@example.test');
+    const utc = await suite.dataSource
+      .getRepository(TimezoneEntity)
+      .findOneByOrFail({ key: 'UTC' });
+    const utcReader = await register('audit-metrics-utc@example.test', utc.id);
     const unrelated = await register('audit-metrics-unrelated@example.test');
     await grant(reader, 'e2e-audit-metrics-reader', ['search_audit']);
+    await grant(utcReader, 'e2e-audit-metrics-utc-reader', ['search_audit']);
     await grant(unrelated, 'e2e-audit-metrics-unrelated', [
       'read_users',
       'read_audit_detail',
     ]);
     const allowed = await signIn('audit-metrics-reader@example.test');
+    const utcAuth = await signIn('audit-metrics-utc@example.test');
     const denied = await signIn('audit-metrics-unrelated@example.test');
-    const totals = suite.dataSource.getRepository(AuditDailyTotalEntity);
-    await totals.clear();
-    await totals.insert(
-      totals.create([
-        { occurred_on: '2025-11-30', event_count: 91 },
-        { occurred_on: '2025-12-01', event_count: 90 },
-        { occurred_on: '2025-12-02', event_count: 4 },
-        { occurred_on: '2026-11-01', event_count: 6 },
-        { occurred_on: '2026-11-02', event_count: 5 },
-        { occurred_on: '2026-11-24', event_count: 8 },
-        { occurred_on: '2026-11-25', event_count: 2 },
-        { occurred_on: '2026-11-26', event_count: 0 },
-        { occurred_on: '2026-12-01', event_count: 3 },
-        { occurred_on: '2026-12-02', event_count: 99 },
-      ]),
-    );
+    await suite.dataSource.getRepository(AuditEventEntity).clear();
+    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    const audit = app.get(AuditService);
+    const record = (occurredAt: string) =>
+      audit.record({
+        domain: AuditEventDomain.IDENTITY,
+        event: 'identity.audit_totals.test',
+        actorType: AuditActorType.SYSTEM,
+        source: AuditSource.SERVICE,
+        occurredAt: new Date(occurredAt),
+        metadata: {},
+      });
+
+    for (const instant of [
+      '2025-11-30T23:59:59.999Z',
+      '2025-12-01T02:47:59.999Z',
+      '2025-12-01T02:48:00.000Z',
+      '2026-11-01T02:47:59.999Z',
+      '2026-11-01T02:48:00.000Z',
+      '2026-11-01T04:00:00.000Z',
+      '2026-11-02T04:59:59.999Z',
+      '2026-11-02T05:00:00.000Z',
+      '2026-11-24T02:47:59.999Z',
+      '2026-11-24T02:48:00.000Z',
+      '2026-12-01T02:47:59.999Z',
+      '2026-12-01T02:48:00.000Z',
+      '2026-12-02T00:00:00.000Z',
+    ])
+      await record(instant);
+
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
-    const asOf = new Date('2026-11-30T20:30:00-05:00');
-    jest.spyOn(metrics, 'readAudits').mockImplementation(() => read(asOf));
+    const asOf = new Date('2026-11-30T21:48:00-05:00');
+    jest
+      .spyOn(metrics, 'readAudits')
+      .mockImplementation((timeZone) => read(timeZone, asOf));
     const server = app.getHttpServer();
 
     await request(server).get(AUDIT_METRICS_PATH).expect(401);
@@ -326,29 +353,37 @@ describe('user administration authorization and lifecycle', () => {
       .set(allowed)
       .expect(200);
     expect(response.body).toEqual({
+      startDate: '2025-11-30',
+      endDate: '2026-11-30',
+      counts: {
+        '2025-11-30': 3,
+        '2026-10-31': 2,
+        '2026-11-01': 2,
+        '2026-11-02': 1,
+        '2026-11-23': 2,
+        '2026-11-30': 2,
+      },
+      totals: { lastYear: 9, last7Days: 2, last30Days: 7 },
+    });
+
+    const utcResponse = await request(server)
+      .get(AUDIT_METRICS_PATH)
+      .set(utcAuth)
+      .expect(200);
+    expect(utcResponse.body).toEqual({
       startDate: '2025-12-01',
       endDate: '2026-12-01',
       counts: {
-        '2025-12-01': 90,
-        '2025-12-02': 4,
-        '2026-11-01': 6,
-        '2026-11-02': 5,
-        '2026-11-24': 8,
-        '2026-11-25': 2,
-        '2026-12-01': 3,
+        '2025-12-01': 2,
+        '2026-11-01': 3,
+        '2026-11-02': 2,
+        '2026-11-24': 2,
+        '2026-12-01': 2,
       },
-      totals: { lastYear: 28, last7Days: 5, last30Days: 18 },
+      totals: response.body.totals,
     });
 
-    const audit = app.get(AuditService);
-    await audit.record({
-      domain: AuditEventDomain.IDENTITY,
-      event: 'identity.audit_totals.test',
-      actorType: AuditActorType.SYSTEM,
-      source: AuditSource.SERVICE,
-      occurredAt: new Date('2026-12-01T00:00:00Z'),
-      metadata: {},
-    });
+    await record('2026-12-01T00:00:00Z');
 
     const updated = await request(server)
       .get(AUDIT_METRICS_PATH)
@@ -356,8 +391,8 @@ describe('user administration authorization and lifecycle', () => {
       .expect(200);
     expect(updated.body).toEqual({
       ...response.body,
-      counts: { ...response.body.counts, '2026-12-01': 4 },
-      totals: { lastYear: 29, last7Days: 6, last30Days: 19 },
+      counts: { ...response.body.counts, '2026-11-30': 3 },
+      totals: { lastYear: 10, last7Days: 3, last30Days: 8 },
     });
   });
 
@@ -365,9 +400,10 @@ describe('user administration authorization and lifecycle', () => {
     const reader = await register('audit-metrics-retry@example.test');
     await grant(reader, 'e2e-audit-metrics-retry', ['search_audit']);
     const auth = await signIn('audit-metrics-retry@example.test');
+    await suite.dataSource.getRepository(AuditEventEntity).clear();
     await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
-    const dailyTotals = jest
-      .spyOn(app.get(AuditQueryService), 'dailyTotals')
+    const rollingTotals = jest
+      .spyOn(app.get(AuditQueryService), 'rollingTotals')
       .mockRejectedValueOnce(new Error('Audit totals read failed'));
     const server = app.getHttpServer();
 
@@ -377,22 +413,25 @@ describe('user administration authorization and lifecycle', () => {
       .set(auth)
       .expect(200);
 
-    expect(dailyTotals).toHaveBeenCalledTimes(2);
+    expect(rollingTotals).toHaveBeenCalledTimes(2);
     expect(retry.body).toMatchObject({
       counts: {},
       totals: { lastYear: 0, last7Days: 0, last30Days: 0 },
     });
   });
 
-  it('returns empty audit metrics with a full rolling year on leap day', async () => {
+  it('returns an empty calendar on the administrator’s local leap day', async () => {
     const reader = await register('audit-metrics-empty@example.test');
     await grant(reader, 'e2e-audit-metrics-empty', ['search_audit']);
     const auth = await signIn('audit-metrics-empty@example.test');
+    await suite.dataSource.getRepository(AuditEventEntity).clear();
     await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
-    const asOf = new Date('2024-02-29T12:00:00Z');
-    jest.spyOn(metrics, 'readAudits').mockImplementation(() => read(asOf));
+    const asOf = new Date('2024-03-01T02:48:00Z');
+    jest
+      .spyOn(metrics, 'readAudits')
+      .mockImplementation((timeZone) => read(timeZone, asOf));
 
     const response = await request(app.getHttpServer())
       .get(AUDIT_METRICS_PATH)
@@ -1176,7 +1215,7 @@ describe('user administration authorization and lifecycle', () => {
       ipAddress: null,
       browser: null,
       os: null,
-      ipLocation: { city: null, regionName: null },
+      ipLocation: { city: null, regionName: null, regionCode: null },
       actorId: actor.id,
       actorType: AuditActorType.ADMIN,
       actorUser: { name: active.body.actorUser.name },

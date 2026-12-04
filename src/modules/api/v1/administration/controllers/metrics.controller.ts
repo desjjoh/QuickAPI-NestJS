@@ -2,6 +2,8 @@ import { Controller, Get, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { ApiPlatformAdmin } from '@/common/decorators/platform-admin.decorator';
+import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { Permissions } from '@/common/decorators/permissions.decorator';
 import { JwtAuthGuard } from '@/common/guards/jwt.guard';
 import { PermissionsGuard } from '@/common/guards/permission.guard';
@@ -40,11 +42,13 @@ export class AdministrationMetricsController {
   @ApiOperation({
     summary: 'Read Audit log metrics',
     description:
-      'Returns daily counts and totals for a rolling year ending today in UTC.',
+      'Returns calendar counts in the administrator’s profile time zone and rolling totals ending at the request time.',
   })
   @ApiOkResponse({ type: AuditAdministrationMetricsDto })
   @Permissions(PERMISSION_MATRIX[PermissionDomain.AUDIT].SEARCH_AUDIT)
-  public getAuditMetrics(): Promise<AuditAdministrationMetricsDto> {
-    return this.metrics.readAudits();
+  public getAuditMetrics(
+    @CurrentUser() user: UserEntity,
+  ): Promise<AuditAdministrationMetricsDto> {
+    return this.metrics.readAudits(user.profile.region.timezone.key);
   }
 }

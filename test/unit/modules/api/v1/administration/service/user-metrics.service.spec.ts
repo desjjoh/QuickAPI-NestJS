@@ -53,34 +53,41 @@ describe('UserManagement summary periods', () => {
 });
 
 describe('Audit log summary periods', () => {
-  it('includes the leap-day anniversary in the chart and preserves summary windows', async () => {
-    const dailyTotals = jest.fn().mockResolvedValue([
-      { occurred_on: '2023-02-28', event_count: 9 },
-      { occurred_on: '2023-03-01', event_count: 1 },
-      { occurred_on: '2024-01-31', event_count: 2 },
-      { occurred_on: '2024-02-23', event_count: 3 },
-      { occurred_on: '2024-02-29', event_count: 4 },
-    ]);
+  it.each([
+    ['2026-12-02T02:48:00Z', '2025-12-02T02:48:00Z', 365],
+    ['2024-02-29T02:48:00Z', '2023-02-28T02:48:00Z', 366],
+    ['2025-02-28T02:48:00Z', '2024-02-28T02:48:00Z', 366],
+  ])('uses an exact yearly window ending at %s', async (end, start, days) => {
+    const asOf = new Date(end);
+    const timeZone = 'America/Toronto';
+    const startDate = '2023-02-27';
+    const endDate = '2024-02-28';
+    const calendarTotals = jest.fn().mockResolvedValue({
+      startDate,
+      endDate,
+      dailyTotals: [{ occurred_on: startDate, event_count: 9 }],
+    });
+    const totals = { lastYear: 7, last7Days: 2, last30Days: 4 };
+    const rollingTotals = jest.fn().mockResolvedValue(totals);
     const service = new AdministrationMetricsService(
       {} as never,
       {} as never,
-      { dailyTotals } as never,
+      { calendarTotals, rollingTotals } as never,
     );
 
-    await expect(
-      service.readAudits(new Date('2024-02-29T23:59:59Z')),
-    ).resolves.toEqual({
-      startDate: '2023-02-28',
-      endDate: '2024-02-29',
-      counts: {
-        '2023-02-28': 9,
-        '2023-03-01': 1,
-        '2024-01-31': 2,
-        '2024-02-23': 3,
-        '2024-02-29': 4,
-      },
-      totals: { lastYear: 10, last7Days: 7, last30Days: 9 },
+    await expect(service.readAudits(timeZone, asOf)).resolves.toEqual({
+      startDate,
+      endDate,
+      counts: { [startDate]: 9 },
+      totals,
     });
-    expect(dailyTotals).toHaveBeenCalledWith('2023-02-28', '2024-02-29');
+    expect(calendarTotals).toHaveBeenCalledWith(timeZone, asOf);
+    expect(rollingTotals).toHaveBeenCalledWith(
+      new Date(start),
+      new Date(asOf.getTime() - 720 * 60 * 60 * 1000),
+      new Date(asOf.getTime() - 168 * 60 * 60 * 1000),
+      asOf,
+    );
+    expect(asOf.getTime() - Date.parse(start)).toBe(days * 86_400_000);
   });
 });

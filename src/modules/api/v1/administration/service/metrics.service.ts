@@ -38,37 +38,28 @@ export class AdministrationMetricsService {
   }
 
   public async readAudits(
+    timeZone: string,
     asOf = new Date(),
   ): Promise<AuditAdministrationMetricsDto> {
-    const end = new Date(asOf);
+    const lastYearStart = new Date(asOf);
 
-    end.setUTCHours(0, 0, 0, 0);
+    lastYearStart.setUTCFullYear(asOf.getUTCFullYear() - 1);
+    // Preserve the time of day when clamping a leap-day anniversary.
+    if (lastYearStart.getUTCMonth() !== asOf.getUTCMonth())
+      lastYearStart.setUTCDate(0);
 
-    const start = new Date(end);
-
-    start.setUTCFullYear(start.getUTCFullYear() - 1);
-    // Clamp a leap-day anniversary to the last day of February.
-    if (start.getUTCMonth() !== end.getUTCMonth()) start.setUTCDate(0);
-
-    const startDate = start.toISOString().slice(0, 10);
-    const endDate = end.toISOString().slice(0, 10);
-    const last7Start = new Date(end.getTime() - 6 * dayMilliseconds)
-      .toISOString()
-      .slice(0, 10);
-    const last30Start = new Date(end.getTime() - 29 * dayMilliseconds)
-      .toISOString()
-      .slice(0, 10);
-    const dailyTotals = await this.audit.dailyTotals(startDate, endDate);
-    const counts: Record<string, number> = {};
-    const totals = { lastYear: 0, last7Days: 0, last30Days: 0 };
-
-    for (const { occurred_on: day, event_count: count } of dailyTotals) {
-      counts[day] = count;
-      // The calendar includes the anniversary as an additional tile.
-      if (day > startDate) totals.lastYear += count;
-      if (day >= last7Start) totals.last7Days += count;
-      if (day >= last30Start) totals.last30Days += count;
-    }
+    const last7Start = new Date(asOf.getTime() - 7 * dayMilliseconds);
+    const last30Start = new Date(asOf.getTime() - 30 * dayMilliseconds);
+    const [{ startDate, endDate, dailyTotals }, totals] = await Promise.all([
+      this.audit.calendarTotals(timeZone, asOf),
+      this.audit.rollingTotals(lastYearStart, last30Start, last7Start, asOf),
+    ]);
+    const counts = Object.fromEntries(
+      dailyTotals.map(({ occurred_on, event_count }) => [
+        occurred_on,
+        event_count,
+      ]),
+    );
 
     return { startDate, endDate, counts, totals };
   }

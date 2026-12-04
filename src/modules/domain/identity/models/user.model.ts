@@ -6,6 +6,7 @@ import { PaginationOptions } from '@/common/models/pagination.model';
 import { BaseModel } from '@/common/models/base.model';
 import { AddressDto } from '@/common/models/address.model';
 
+import type { SessionIpLocation } from '@/modules/system/geolocation/services/ip-location.service';
 import { UserSessionEntity } from '../entities/session.entity';
 import { UserEntity, createUserMetadata } from '../entities/user.entity';
 import { RoleDto } from '@/modules/domain/identity/models/role.model';
@@ -390,7 +391,10 @@ export class SessionDto extends BaseModel {
   })
   public readonly origin: string | null;
 
-  public constructor(session: UserSessionEntity) {
+  public constructor(
+    session: UserSessionEntity,
+    location: SessionIpLocation | null,
+  ) {
     super(session);
 
     this.active = session.active;
@@ -400,14 +404,13 @@ export class SessionDto extends BaseModel {
     this.os = session.os;
     this.osVersion = session.os_version;
     this.ipAddress = session.ip_address;
-    this.countryCode = session.location.country_code;
-    this.countryName = session.location.country_name;
-    this.regionCode = session.location.region_code;
-    this.regionName = session.location.region_name;
-    this.city = session.location.city;
-    this.locationSource = session.location.source;
-    this.locationResolvedAt =
-      session.location.resolved_at?.toISOString() ?? null;
+    this.countryCode = location?.countryCode ?? null;
+    this.countryName = location?.countryName ?? null;
+    this.regionCode = location?.regionCode ?? null;
+    this.regionName = location?.regionName ?? null;
+    this.city = location?.city ?? null;
+    this.locationSource = location?.source ?? null;
+    this.locationResolvedAt = location?.resolvedAt.toISOString() ?? null;
     this.userAgent = session.user_agent;
     this.origin = session.origin;
   }
@@ -454,14 +457,14 @@ export class UserDto extends BaseModel {
   })
   public readonly status: AccountStatusDto;
 
-  public constructor(user: UserEntity, session?: UserSessionEntity) {
+  public constructor(user: UserEntity, session?: SessionDto) {
     super(user);
 
     this.identity = new IdentityDto(user);
     this.profile = new ProfileDto(user);
     this.roles = user.roles?.map((role: RoleEntity) => new RoleDto(role)) ?? [];
     this.metadata = new MetadataDto(user);
-    this.session = session ? new SessionDto(session) : null;
+    this.session = session ?? null;
     this.status = new AccountStatusDto(user.status);
   }
 }
