@@ -1,4 +1,4 @@
-import { UserAdministrationMetricsService } from '@/modules/api/v1/administration/service/user-metrics.service';
+import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 
 describe('UserManagement summary periods', () => {
   it.each([
@@ -26,13 +26,13 @@ describe('UserManagement summary periods', () => {
         .fn()
         .mockResolvedValueOnce(15)
         .mockResolvedValueOnce(10);
-      const service = new UserAdministrationMetricsService(
+      const service = new AdministrationMetricsService(
         { countForAdministration } as never,
         { countActiveSessions } as never,
         { countUserInitiated } as never,
       );
 
-      await expect(service.read(new Date(asOf))).resolves.toEqual({
+      await expect(service.readUsers(new Date(asOf))).resolves.toEqual({
         users,
         sessions,
         activity: { last30Days: 15, prior30Days: 10 },
@@ -50,4 +50,44 @@ describe('UserManagement summary periods', () => {
       ]);
     },
   );
+});
+
+describe('Audit log summary periods', () => {
+  it.each([
+    ['2026-12-02T02:48:00Z', '2025-12-02T02:48:00Z', 365],
+    ['2024-02-29T02:48:00Z', '2023-02-28T02:48:00Z', 366],
+    ['2025-02-28T02:48:00Z', '2024-02-28T02:48:00Z', 366],
+  ])('uses an exact yearly window ending at %s', async (end, start, days) => {
+    const asOf = new Date(end);
+    const timeZone = 'America/Toronto';
+    const startDate = '2023-02-27';
+    const endDate = '2024-02-28';
+    const calendarTotals = jest.fn().mockResolvedValue({
+      startDate,
+      endDate,
+      dailyTotals: [{ occurred_on: startDate, event_count: 9 }],
+    });
+    const totals = { lastYear: 7, last7Days: 2, last30Days: 4 };
+    const rollingTotals = jest.fn().mockResolvedValue(totals);
+    const service = new AdministrationMetricsService(
+      {} as never,
+      {} as never,
+      { calendarTotals, rollingTotals } as never,
+    );
+
+    await expect(service.readAudits(timeZone, asOf)).resolves.toEqual({
+      startDate,
+      endDate,
+      counts: { [startDate]: 9 },
+      totals,
+    });
+    expect(calendarTotals).toHaveBeenCalledWith(timeZone, asOf);
+    expect(rollingTotals).toHaveBeenCalledWith(
+      new Date(start),
+      new Date(asOf.getTime() - 720 * 60 * 60 * 1000),
+      new Date(asOf.getTime() - 168 * 60 * 60 * 1000),
+      asOf,
+    );
+    expect(asOf.getTime() - Date.parse(start)).toBe(days * 86_400_000);
+  });
 });

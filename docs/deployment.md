@@ -145,6 +145,22 @@ optional for the GeoLite download endpoint.
   when its data effects are understood; otherwise restore the backup during a
   maintenance window or deploy a forward-fix migration. A failed migration blocks rollout. Configure the hosting platform’s rollout policy to react to failed `/ready` probes; this repository does not implement deployment rollback automation. Do not delete or automatically roll back persistent volumes with the application.
 
+### Audit daily totals backfill
+
+During the cutover, pause and drain all audit writers and apply the schema
+migration. Determine the time zone used to store historical audit timestamps.
+Run the backfill with that zone. For example, if the stored timestamps are UTC:
+
+```sh
+npm run db:backfill:audit-daily-totals -- --source-time-zone UTC
+```
+
+Use an IANA zone such as `America/Toronto` for historical local timestamps.
+Named zones require MySQL's time-zone tables. The command reconciles the totals
+across all audit history and verifies each UTC day's count before committing.
+It reports the number of days and events and can be rerun before resuming the
+updated writers.
+
 ## Observability and operations
 
 Built-in operational endpoints include:

@@ -17,6 +17,7 @@ describe('SessionsApiService', () => {
   const setup = () => {
     const refreshSvc = {
       findSessions: jest.fn().mockResolvedValue([current]),
+      toSessionDto: jest.fn(async (session) => new SessionDto(session, null)),
       sessionForAudit: jest.fn().mockImplementation(async (_userId, id) =>
         sessionFixture({
           id,
@@ -51,10 +52,11 @@ describe('SessionsApiService', () => {
       expect.objectContaining({
         id: current.id,
         browser: 'Firefox',
-        countryCode: 'CA',
+        countryCode: null,
       }),
     );
     expect(refreshSvc.findSessions).toHaveBeenCalledWith(user.id);
+    expect(refreshSvc.toSessionDto).toHaveBeenCalledWith(current);
   });
 
   it('protects current-session semantics by revoking its tokens and cookies', async () => {

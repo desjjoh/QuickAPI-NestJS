@@ -4,7 +4,7 @@ import { Module } from '@nestjs/common';
 import { UserAdministrationController } from './controllers/users.controller';
 import { AdministrationMetricsController } from './controllers/metrics.controller';
 import { UserAdminService } from './service/users.service';
-import { UserAdministrationMetricsService } from './service/user-metrics.service';
+import { AdministrationMetricsService } from './service/metrics.service';
 import { AuditModule } from '@/modules/domain/audit/audit.module';
 import { UserActivityAdminService } from './service/user-activity.service';
 import { AuditAdministrationController } from './controllers/audit.controller';
@@ -22,7 +22,7 @@ import { IdempotencyModule } from '@/modules/system/idempotency/idempotency.modu
   ],
   providers: [
     UserAdminService,
-    UserAdministrationMetricsService,
+    AdministrationMetricsService,
     UserActivityAdminService,
     AuditAdministrationService,
   ],

@@ -29,6 +29,7 @@ Follow up by reproducing the timeout while retaining per-hook shutdown timings, 
 
 ## Deliberately deferred
 
+- Audit log calendar timezone. Keep the calendar and its summary totals on the database’s UTC reporting days. Later, use the viewer’s timezone for day grouping so the calendar agrees with the event table and date filters.
 - Deployment access policy for enabled Swagger: `/docs` and `/docs-json` are not protected by the operations-key guards. Keep them disabled or restrict access at ingress; do not assume the metrics/diagnostics credential also protects documentation.
 - Operational backlog/expiry/failure/contention checks and alert delivery. The decision was to skip new automated monitoring actions; existing logs and opt-in HTTP/Node metrics remain.
 - Standardized DLQ events, support-ticket creation/linkage, and authorized operator retry workflows. Current terminal cleanup failures cannot be revived by simply retrying a Bull job.

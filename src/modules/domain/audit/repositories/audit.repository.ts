@@ -3,18 +3,23 @@ import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity
 import { Injectable } from '@nestjs/common';
 import {
   And,
+  Between,
   DataSource,
   EntityManager,
   LessThan,
+  MoreThan,
   MoreThanOrEqual,
   SelectQueryBuilder,
 } from 'typeorm';
 
 import { DomainRepository } from '@/common/repositories/domain.repository';
+import { generatePrimaryId } from '@/common/helpers/nanoid.helper';
+import { runInTransaction } from '@/common/helpers/transaction.helper';
 import { AuditSort } from '@/common/models/audit.model';
 import { Order, PaginationOptions } from '@/common/models/pagination.model';
 import { AuditActorType } from '@/config/audit-events.config';
 
+import { AuditDailyTotalEntity } from '../entities/audit-daily-total.entity';
 import { AuditEventEntity } from '../entities/audit-event.entity';
 import { AuditQuery } from '../models/audit-query.model';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
@@ -74,6 +79,97 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
     return this.getRepository(manager).countBy({
       actor_type: AuditActorType.USER,
       occurred_at: And(MoreThanOrEqual(from), LessThan(to)),
+    });
+  }
+
+  public async rollingTotals(
+    manager: EntityManager,
+    lastYearStart: Date,
+    last30Start: Date,
+    last7Start: Date,
+    asOf: Date,
+  ): Promise<{ lastYear: number; last30Days: number; last7Days: number }> {
+    const row = await this.getRepository(manager)
+      .createQueryBuilder('audit')
+      .select('COUNT(*)', 'lastYear')
+      .addSelect(
+        'COUNT(CASE WHEN audit.occurred_at >= :last30Start THEN 1 END)',
+        'last30Days',
+      )
+      .addSelect(
+        'COUNT(CASE WHEN audit.occurred_at >= :last7Start THEN 1 END)',
+        'last7Days',
+      )
+      .where('audit.occurred_at >= :lastYearStart', { lastYearStart })
+      .andWhere('audit.occurred_at < :asOf', { asOf })
+      .setParameters({ last30Start, last7Start })
+      .getRawOne<{ lastYear: string; last30Days: string; last7Days: string }>();
+
+    return {
+      lastYear: Number(row?.lastYear ?? 0),
+      last30Days: Number(row?.last30Days ?? 0),
+      last7Days: Number(row?.last7Days ?? 0),
+    };
+  }
+
+  public async calendarTotals(
+    manager: EntityManager,
+    timeZone: string,
+    asOf: Date,
+  ) {
+    const [{ startDate, endDate }] = await manager.query<
+      { startDate: string | null; endDate: string | null }[]
+    >(
+      `SELECT CAST(DATE_SUB(local_day, INTERVAL 1 YEAR) AS CHAR) AS startDate,
+              CAST(local_day AS CHAR) AS endDate
+       FROM (SELECT DATE(CONVERT_TZ(?, '+00:00', ?)) AS local_day) AS calendar`,
+      [asOf, timeZone === 'UTC' ? '+00:00' : timeZone],
+    );
+
+    if (!startDate || !endDate)
+      throw new Error(
+        `MySQL cannot resolve audit calendar time zone: ${timeZone}`,
+      );
+
+    if (timeZone === 'UTC') {
+      const dailyTotals = await this.dailyTotals(manager, startDate, endDate);
+
+      return { startDate, endDate, dailyTotals };
+    }
+
+    // Allow for offsets on both edges and filter on the exact local dates after grouping.
+    const rows = await this.getRepository(manager)
+      .createQueryBuilder('audit')
+      .select(
+        "CAST(DATE(CONVERT_TZ(audit.occurred_at, '+00:00', :timeZone)) AS CHAR)",
+        'occurred_on',
+      )
+      .addSelect('COUNT(*)', 'event_count')
+      .where('audit.occurred_at >= DATE_SUB(:startDate, INTERVAL 1 DAY)')
+      .andWhere('audit.occurred_at < DATE_ADD(:endDate, INTERVAL 2 DAY)')
+      .groupBy('occurred_on')
+      .having('occurred_on BETWEEN :startDate AND :endDate')
+      .setParameters({ timeZone, startDate, endDate })
+      .getRawMany<{ occurred_on: string; event_count: string }>();
+    const dailyTotals = rows.map(({ occurred_on, event_count }) => ({
+      occurred_on,
+      event_count: Number(event_count),
+    }));
+
+    return { startDate, endDate, dailyTotals };
+  }
+
+  private dailyTotals(
+    manager: EntityManager,
+    startDate: string,
+    endDate: string,
+  ): Promise<Pick<AuditDailyTotalEntity, 'occurred_on' | 'event_count'>[]> {
+    return manager.getRepository(AuditDailyTotalEntity).find({
+      select: { occurred_on: true, event_count: true },
+      where: {
+        occurred_on: Between(startDate, endDate),
+        event_count: MoreThan(0),
+      },
     });
   }
 
@@ -156,8 +252,24 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
 
   public insert(
     manager: EntityManager,
-    entity: QueryDeepPartialEntity<AuditEventEntity>,
-  ) {
-    return manager.insert(AuditEventEntity, entity);
+    entity: AuditEventEntity,
+  ): Promise<void> {
+    const occurredOn = entity.occurred_at.toISOString().slice(0, 10);
+    const append = async (transaction: EntityManager): Promise<void> => {
+      await transaction.insert(
+        AuditEventEntity,
+        entity as QueryDeepPartialEntity<AuditEventEntity>,
+      );
+      await transaction.query(
+        `INSERT INTO audit_daily_totals (id, occurred_on, event_count)
+         VALUES (?, ?, 1)
+         ON DUPLICATE KEY UPDATE event_count = event_count + 1`,
+        [generatePrimaryId(), occurredOn],
+      );
+    };
+
+    return manager.queryRunner?.isTransactionActive
+      ? append(manager)
+      : runInTransaction(manager, append);
   }
 }

@@ -14,7 +14,7 @@ import { identitySessionSnapshot } from '@/modules/domain/audit/snapshots/identi
 import { RefreshService } from '@/modules/domain/identity/services/refresh.service';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
-import { SessionDto } from '@/modules/domain/identity/models/user.model';
+import type { SessionDto } from '@/modules/domain/identity/models/user.model';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 
 @Injectable()
@@ -27,7 +27,9 @@ export class SessionsApiService {
   public async findAll(user: UserEntity): Promise<SessionDto[]> {
     const sessions = await this.refreshSvc.findSessions(user.id);
 
-    return sessions.map((session) => new SessionDto(session));
+    return Promise.all(
+      sessions.map((session) => this.refreshSvc.toSessionDto(session)),
+    );
   }
 
   public async revoke(

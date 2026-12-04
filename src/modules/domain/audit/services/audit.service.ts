@@ -213,7 +213,7 @@ export class AuditService {
       metadata,
     });
 
-    await this.repository.insert(manager, entity as never);
+    await this.repository.insert(manager, entity);
 
     return entity;
   }

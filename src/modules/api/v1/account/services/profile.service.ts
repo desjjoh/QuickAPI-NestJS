@@ -22,6 +22,7 @@ import { UserPhoneEntity } from '@/modules/domain/identity/entities/phone.entity
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { UserDto } from '@/modules/domain/identity/models/user.model';
+import { RefreshService } from '@/modules/domain/identity/services/refresh.service';
 import { UserService } from '@/modules/domain/identity/services/user.service';
 import { UserProfileService } from '@/modules/domain/identity/services/user-profile.service';
 import { RegionEntity } from '@/modules/domain/library/entities/region.entity';
@@ -48,6 +49,7 @@ export class ProfileApiService {
     private readonly imgSvc: ImageService,
     private readonly library: LibraryReferenceService,
     private readonly audit: AuditService,
+    private readonly refreshSvc: RefreshService,
   ) {}
 
   public async updateProfile(
@@ -89,7 +91,7 @@ export class ProfileApiService {
       false,
     );
 
-    return new UserDto(after, session);
+    return new UserDto(after, await this.refreshSvc.toSessionDto(session));
   }
 
   public async updateCountry(
@@ -164,7 +166,7 @@ export class ProfileApiService {
       true,
     );
 
-    return new UserDto(after, session);
+    return new UserDto(after, await this.refreshSvc.toSessionDto(session));
   }
 
   public async removeAvatar(
@@ -191,7 +193,7 @@ export class ProfileApiService {
     );
     const updated = await this.userSvc.findByIdOrFail(user.id, manager);
 
-    return new UserDto(updated, session);
+    return new UserDto(updated, await this.refreshSvc.toSessionDto(session));
   }
 
   public async updateAddress(
@@ -243,7 +245,7 @@ export class ProfileApiService {
       true,
     );
 
-    return new UserDto(after, session);
+    return new UserDto(after, await this.refreshSvc.toSessionDto(session));
   }
 
   public async removeAddress(
@@ -284,7 +286,7 @@ export class ProfileApiService {
       true,
     );
 
-    return new UserDto(after, session);
+    return new UserDto(after, await this.refreshSvc.toSessionDto(session));
   }
 
   public async removePhone(
@@ -319,7 +321,7 @@ export class ProfileApiService {
       user.id,
     );
 
-    return new UserDto(after, session);
+    return new UserDto(after, await this.refreshSvc.toSessionDto(session));
   }
 
   private async removeContact(
@@ -363,7 +365,7 @@ export class ProfileApiService {
     );
     const updated = await this.userSvc.findByIdOrFail(user.id, manager);
 
-    return new UserDto(updated, session);
+    return new UserDto(updated, await this.refreshSvc.toSessionDto(session));
   }
 
   private async lockUser(

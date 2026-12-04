@@ -11,6 +11,9 @@ class AuditIpLocationSummaryDto {
 
   @ApiProperty({ type: String, nullable: true })
   public readonly regionName!: string | null;
+
+  @ApiProperty({ type: String, nullable: true })
+  public readonly regionCode!: string | null;
 }
 
 class AuditActorSummaryDto {
@@ -51,7 +54,11 @@ export class AccountActivitySummaryDto {
     this.ipAddress = event.ipAddress;
     this.browser = getBrowser(event.userAgent);
     this.os = getOs(event.userAgent);
-    this.ipLocation = { city: location.city, regionName: location.regionName };
+    this.ipLocation = {
+      city: location.city,
+      regionName: location.regionName,
+      regionCode: location.regionCode,
+    };
   }
 }
 

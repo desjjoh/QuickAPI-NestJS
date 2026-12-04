@@ -28,7 +28,7 @@ async function bootstrap(): Promise<void> {
       check: checkRedisAvailable,
     },
     {
-      name: 'GeoLite2 local database files',
+      name: 'local database files (geolite2)',
       start: assertGeoLiteDatabasesAvailable,
       check: checkGeoLiteDatabasesAvailable,
     },

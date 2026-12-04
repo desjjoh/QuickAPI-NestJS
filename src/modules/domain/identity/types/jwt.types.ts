@@ -1,4 +1,4 @@
-import { UserSessionEntity } from '../entities/session.entity';
+import type { SessionDto } from '../models/user.model';
 import { UserEntity } from '../entities/user.entity';
 
 export interface JWTInterface {
@@ -8,7 +8,7 @@ export interface JWTInterface {
 
 export interface tokenParams {
   refresh: number;
-  session: UserSessionEntity;
+  session: SessionDto;
   access_token: string;
   iat: number;
   exp: number;

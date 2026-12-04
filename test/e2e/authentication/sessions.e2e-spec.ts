@@ -12,6 +12,7 @@ import { ACCOUNT_STATUS_KEYS } from '@/config/statuses.config';
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { AccountStatusEntity } from '@/modules/domain/identity/entities/accountstatus.entity';
+import { IpLocationService } from '@/modules/system/geolocation/services/ip-location.service';
 import { TokenService } from '@/modules/system/tokens/services/token.service';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
@@ -266,6 +267,63 @@ describe('Authentication and session lifecycle', () => {
     expect(
       await suite.dataSource.getRepository(UserSessionEntity).count(),
     ).toBe(0);
+  });
+
+  it('resolves session location from an IP saved after sign-in', async () => {
+    await createUser();
+    const agent = request.agent(app.getHttpServer());
+    const signedIn = await signIn(agent);
+    const sessionId = signedIn.response.body.user.session.id as string;
+    expect(signedIn.response.body.user.session).toMatchObject({
+      city: null,
+      regionCode: null,
+    });
+
+    const repository = suite.dataSource.getRepository(UserSessionEntity);
+    const ipAddress = '8.8.8.8';
+    await repository.update(sessionId, { ip_address: ipAddress });
+    const location = {
+      city: 'Ottawa',
+      regionCode: 'ON',
+      regionName: 'Ontario',
+      countryCode: 'CA',
+      countryName: 'Canada',
+    };
+    const resolvedAt = new Date('2026-12-02T12:00:00.000Z');
+    const resolveIp = jest
+      .spyOn(app.get(IpLocationService), 'resolveIp')
+      .mockResolvedValue({
+        ...location,
+        ip: ipAddress,
+        source: 'maxmind',
+        resolvedAt,
+      });
+
+    const refreshed = await agent
+      .post(`${AUTH_ROOT}/refresh`)
+      .set('x-csrf-token', signedIn.csrf)
+      .send({})
+      .expect(201);
+    const sessions = await agent
+      .get(SESSIONS_ROOT)
+      .set('authorization', 'Bearer ' + refreshed.body.access_token)
+      .set('x-csrf-token', signedIn.csrf)
+      .expect(200);
+    const expected = {
+      id: sessionId,
+      ipAddress,
+      ...location,
+      locationSource: 'maxmind',
+      locationResolvedAt: resolvedAt.toISOString(),
+    };
+    expect(refreshed.body.user.session).toMatchObject(expected);
+    expect(sessions.body).toEqual([expect.objectContaining(expected)]);
+    expect(resolveIp.mock.calls).toEqual([[ipAddress], [ipAddress]]);
+    await expect(
+      repository.findOneByOrFail({ id: sessionId }),
+    ).resolves.toMatchObject({
+      ip_address: ipAddress,
+    });
   });
 
   it('refreshes through HttpOnly cookie + CSRF, rotates it, and rejects the previous token', async () => {

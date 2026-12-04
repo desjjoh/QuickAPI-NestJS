@@ -106,7 +106,7 @@ describe('ActivityApiService', () => {
       ipAddress: '192.0.2.1',
       browser: 'Unknown',
       os: 'Unknown',
-      ipLocation: { city: null, regionName: null },
+      ipLocation: { city: null, regionName: null, regionCode: null },
     });
   });
 

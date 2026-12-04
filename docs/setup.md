@@ -32,6 +32,9 @@ MySQL and Redis bind only to loopback (3307/6379). Test infrastructure belongs t
 `quickapi-nestjs-test` and never shares these data stores. Tests use the inert
 checked-in `.env.test`, not this development environment.
 
+For a MySQL server outside Compose, configure the application sessions with
+`time_zone = '+00:00'` so SQL defaults and TypeORM use UTC together.
+
 The API never runs migrations or seeders automatically. Run `npm run db:seed` after migrations to populate required library and authorization records. The database-only runner executes Library, then Identity in one transaction and closes its connection on success or failure. A failed run rolls back every group and returns a nonzero exit code. Group completion logs describe execution; the final committed message confirms persistence.
 
 Seeding is repeatable: existing reference records are preserved, and the role seeder adds missing baseline permissions without removing custom assignments. Consequently, rerunning seeding can restore deliberately removed baseline permissions; review catalog changes before deployment. Serialize seed jobs per database. Seeders do not replace schema migrations or deliberate updates to existing reference labels.

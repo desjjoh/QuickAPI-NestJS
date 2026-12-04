@@ -46,6 +46,7 @@ describe('account activity', () => {
 
   it('returns only actions initiated by the authenticated user in list and detail', async () => {
     const user = await createRegisteredUser(app, suite, email);
+    expect(user.profile.personal.dob).toBe('1990-01-02');
     const agent = request.agent(app.getHttpServer());
     const csrf = await acquireCsrf(agent);
     const signIn = await agent
@@ -109,7 +110,7 @@ describe('account activity', () => {
           ipAddress: '192.0.2.1',
           browser: 'Chrome',
           os: 'Windows',
-          ipLocation: { city: null, regionName: null },
+          ipLocation: { city: null, regionName: null, regionCode: null },
         },
       ],
       meta: {
@@ -203,10 +204,25 @@ describe('account activity', () => {
         occurredAt: new Date(`2026-01-${day}T00:00:00.000Z`),
       });
 
+    await agent
+      .get(ACTIVITY)
+      .query({ occurredFrom: '2026-01-01T00:00:00' })
+      .set(headers)
+      .expect(422);
+    await agent
+      .get(ACTIVITY)
+      .query({ occurredTo: '2026-01-04' })
+      .set(headers)
+      .expect(422);
+
     const first = await agent
-      .get(
-        '/api/v1/account/activity?domain=identity&occurredFrom=2026-01-01T00:00:00.000Z&occurredTo=2026-01-04T00:00:00.000Z&take=1',
-      )
+      .get(ACTIVITY)
+      .query({
+        domain: 'identity',
+        occurredFrom: '2025-12-31T19:00:00-05:00',
+        occurredTo: '2026-01-04T05:30:00+05:30',
+        take: 1,
+      })
       .set(headers)
       .expect(200);
     expect(first.body.data[0].event).toBe('identity.page_test.page.newer');

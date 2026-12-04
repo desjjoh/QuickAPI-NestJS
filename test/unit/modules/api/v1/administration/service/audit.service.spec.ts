@@ -61,7 +61,7 @@ describe(AuditAdministrationService.name, () => {
       ipAddress: '203.0.113.10',
       browser: 'Unknown',
       os: 'Unknown',
-      ipLocation: { city: 'Ottawa', regionName: 'Ontario' },
+      ipLocation: { city: 'Ottawa', regionName: 'Ontario', regionCode: 'ON' },
       actorId: 'actor-1',
       actorType: 'user',
       actorUser: null,
