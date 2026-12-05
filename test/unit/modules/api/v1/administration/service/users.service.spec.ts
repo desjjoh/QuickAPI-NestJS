@@ -1,9 +1,5 @@
 import * as transactionContext from '@/common/helpers/transaction.helper';
-import {
-  BadRequestException,
-  NotFoundException,
-  ConflictException,
-} from '@nestjs/common';
+import { NotFoundException, ConflictException } from '@nestjs/common';
 
 import {
   UserDto,
@@ -47,7 +43,6 @@ describe('UserAdminService', () => {
       paginate: jest.fn(),
       findByIdOrFail: jest.fn(),
       deleteUser: jest.fn(),
-      updateAdministration: jest.fn(),
     };
     const context = {
       get: jest.fn((key: string) =>
@@ -62,7 +57,6 @@ describe('UserAdminService', () => {
       userSvc,
       context,
       service: new UserAdminService(
-        userSvc as never,
         userSvc as never,
         userSvc as never,
         audit as never,
@@ -149,27 +143,17 @@ describe('UserAdminService', () => {
     await expect(service.findUser('missing-user')).rejects.toBe(error);
   });
 
-  it.each(['update', 'delete'])(
-    'rejects a stale %s before mutation, audit, or cleanup',
-    async (action) => {
-      const { service, manager, userSvc, audit } = setup();
-      manager.findOneOrFail.mockResolvedValue(
-        userFixture({ administration_version: 2 }),
-      );
-      const dto = {
-        expected_version: 1,
+  it('rejects stale deletions before mutating the user or recording an audit', async () => {
+    const { service, userSvc, audit } = setup();
+    await expect(
+      service.removeUser('user-1', {
+        expected_version: 2,
         reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-      };
-      await expect(
-        action === 'update'
-          ? service.updateUser('user-1', dto)
-          : service.removeUser('user-1', dto),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(userSvc.updateAdministration).not.toHaveBeenCalled();
-      expect(userSvc.deleteUser).not.toHaveBeenCalled();
-      expect(audit.record).not.toHaveBeenCalled();
-    },
-  );
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(userSvc.deleteUser).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
 
   it('delegates user removal exactly once with the requested id', async () => {
     const { userSvc, service, audit, manager, lifecycle } = setup();
@@ -212,41 +196,6 @@ describe('UserAdminService', () => {
     expect(input.metadata).not.toHaveProperty('operation_id');
   });
 
-  it('delegates an administration update and converts the entity to a DTO', async () => {
-    const { userSvc, service, audit, manager } = setup();
-    const dto = {
-      status_id: 'status-id-000001',
-      role_ids: ['role-id-0000001'],
-      expected_version: 1,
-      reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-    };
-    const user = userFixture({
-      status: { key: 'disabled', label: 'Disabled' },
-    });
-    userSvc.updateAdministration.mockResolvedValue(user);
-
-    const result = await service.updateUser('user-1', dto);
-
-    expect(userSvc.updateAdministration).toHaveBeenCalledTimes(1);
-    expect(userSvc.updateAdministration).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user-1' }),
-      dto,
-      manager,
-    );
-    expect(result).toBeInstanceOf(UserDto);
-    expect(result.status.key).toBe('disabled');
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        event: 'identity.admin.user_updated',
-        actorType: 'admin',
-        actorId: 'administrator-1',
-        subjectId: 'user-1',
-        resourceId: 'user-1',
-        after: identityUserSnapshot(user),
-      }),
-      manager,
-    );
-  });
   it('captures before from the locked row and after from the persisted tombstone', async () => {
     const { service, audit, manager } = setup();
     const before = userFixture();
@@ -270,128 +219,5 @@ describe('UserAdminService', () => {
       }),
       manager,
     );
-  });
-
-  it.each([
-    ['grants', [], ['role-1']],
-    ['removes', ['role-1'], []],
-    ['replaces', ['role-1', 'role-2'], ['role-2', 'role-3']],
-  ])(
-    'records ID-only snapshots when an administrator %s user roles',
-    async (_operation, beforeIds, afterIds) => {
-      const { userSvc, service, audit, manager } = setup();
-      const before = userFixture({
-        roles: beforeIds.map((id) => ({ id, key: id })),
-      });
-      const after = userFixture({
-        roles: afterIds.map((id) => ({ id, key: id })),
-      });
-      manager.findOneOrFail.mockResolvedValue(before);
-      userSvc.updateAdministration.mockResolvedValue(after);
-
-      await service.updateUser('user-1', {
-        role_ids: afterIds,
-        expected_version: 1,
-        reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-      });
-
-      expect(audit.record).toHaveBeenCalledTimes(1);
-      expect(audit.record).toHaveBeenCalledWith(
-        expect.objectContaining({
-          domain: 'identity',
-          event: 'identity.admin.user_updated',
-          actorType: 'admin',
-          actorId: 'administrator-1',
-          subjectType: 'user',
-          subjectId: 'user-1',
-          resourceType: 'identity.user',
-          resourceId: 'user-1',
-          before: expect.objectContaining({ roles: beforeIds }),
-          after: expect.objectContaining({ roles: afterIds }),
-        }),
-        manager,
-      );
-    },
-  );
-
-  it('keeps duplicate role inputs out of the audit snapshots', async () => {
-    const { userSvc, service, audit, manager } = setup();
-    manager.findOneOrFail.mockResolvedValue(userFixture({ roles: [] }));
-    userSvc.updateAdministration.mockResolvedValue(
-      userFixture({ roles: [{ id: 'role-1', key: 'role-1' }] }),
-    );
-
-    await service.updateUser('user-1', {
-      role_ids: ['role-1', 'role-1'],
-      expected_version: 1,
-      reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-    });
-
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        after: expect.objectContaining({ roles: ['role-1'] }),
-      }),
-      manager,
-    );
-  });
-
-  it('never reverses the administrator actor and affected-user subject', async () => {
-    const { userSvc, service, audit } = setup();
-    userSvc.updateAdministration.mockResolvedValue(userFixture());
-
-    await service.updateUser('affected-user', {
-      status_id: 'status-id-000001',
-      expected_version: 1,
-      reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-    });
-
-    const input = audit.record.mock.calls[0][0];
-    expect(input).toMatchObject({
-      actorType: 'admin',
-      actorId: 'administrator-1',
-      subjectType: 'user',
-      subjectId: 'affected-user',
-      resourceType: 'identity.user',
-      resourceId: 'affected-user',
-      domain: 'identity',
-      metadata: { reason_code: 'policy_enforcement' },
-    });
-    expect(input.actorId).not.toBe(input.subjectId);
-  });
-
-  it('rejects the role mutation transaction when its audit fails', async () => {
-    const { userSvc, service, audit } = setup();
-    userSvc.updateAdministration.mockResolvedValue(
-      userFixture({ roles: [{ id: 'role-1', key: 'role-1' }] }),
-    );
-    audit.record.mockRejectedValue(new Error('audit unavailable'));
-
-    await expect(
-      service.updateUser('user-1', {
-        role_ids: ['role-1'],
-        expected_version: 1,
-        reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-      }),
-    ).rejects.toThrow('audit unavailable');
-    expect(userSvc.transaction).not.toHaveBeenCalled();
-  });
-
-  it('propagates repository validation errors when updating a user', async () => {
-    const { userSvc, service, audit } = setup();
-    const dto = {
-      role_ids: ['missing-role-id'],
-      expected_version: 1,
-      reason_code: ADMINISTRATION_REASON_CODES.POLICY_ENFORCEMENT,
-    };
-    const error = new BadRequestException('One or more roles were not found.');
-    userSvc.updateAdministration.mockRejectedValue(error);
-
-    await expect(service.updateUser('user-1', dto)).rejects.toBe(error);
-    expect(userSvc.updateAdministration).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'user-1' }),
-      dto,
-      expect.any(Object),
-    );
-    expect(audit.record).not.toHaveBeenCalled();
   });
 });
