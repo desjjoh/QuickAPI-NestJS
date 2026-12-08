@@ -34,17 +34,10 @@ export class UserService {
   }
 
   public countForAdministration(
-    priorStart: Date,
-    recentStart: Date,
-    asOf: Date,
+    monthCutoffs: readonly Date[],
     manager: EntityManager = applicationManager(this.userRepo.manager),
   ) {
-    return this.userRepo.countForAdministration(
-      manager,
-      priorStart,
-      recentStart,
-      asOf,
-    );
+    return this.userRepo.countForAdministration(manager, monthCutoffs);
   }
 
   public findByEmail(

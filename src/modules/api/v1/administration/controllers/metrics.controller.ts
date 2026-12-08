@@ -26,9 +26,9 @@ export class AdministrationMetricsController {
 
   @Get('users')
   @ApiOperation({
-    summary: 'Read User Management metrics',
+    summary: 'Read Account management metrics',
     description:
-      'Returns grouped user, active session, account activity, and MFA counts.',
+      'Returns the account total, monthly account population, and MFA counts.',
   })
   @ApiOkResponse({ type: UserAdministrationMetricsDto })
   @Permissions(

@@ -14,6 +14,7 @@ import {
 
 import { PermissionEntity } from '@/modules/domain/identity/entities/permission.entity';
 import { RoleEntity } from '@/modules/domain/identity/entities/role.entity';
+import { ROLE_KEYS } from '@/modules/domain/identity/seeders/role.seeder';
 import { AccountStatusEntity } from '@/modules/domain/identity/entities/accountstatus.entity';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { drainStorageCleanup } from '../../helpers/storage-cleanup';
@@ -149,12 +150,16 @@ describe('user administration authorization and lifecycle', () => {
         permissions,
       }),
     );
+    await assignRole(user, role);
+    return role;
+  }
+
+  async function assignRole(user: UserEntity, role: RoleEntity) {
     await suite.dataSource
       .createQueryBuilder()
       .relation(UserEntity, 'roles')
       .of(user.id)
       .add(role.id);
-    return role;
   }
 
   async function signIn(address: string): Promise<Auth> {
@@ -186,102 +191,62 @@ describe('user administration authorization and lifecycle', () => {
       .expect(403);
   });
 
-  it('returns grouped user summary counts only to callers with read_users', async () => {
-    const asOf = new Date('2026-04-12T12:00:00.000Z');
+  it('returns the account total, UTC population history, and MFA counts only to callers with read_users', async () => {
     const reader = await register('summary-reader@example.test');
     const member = await register('summary-member@example.test');
     const disabled = await register('summary-disabled@example.test');
     const deleted = await register('summary-deleted@example.test');
-    const deletedEarlier = await register(
-      'summary-deleted-earlier@example.test',
-    );
-    const transient = await register('summary-transient@example.test');
     await grant(reader, 'e2e-summary-reader', ['read_users']);
 
+    const auth = await signIn(reader.identity.email);
+    const denied = await signIn(member.identity.email);
     const users = suite.dataSource.getRepository(UserEntity);
     const statuses = suite.dataSource.getRepository(AccountStatusEntity);
-    const recentStart = new Date('2026-03-13T12:00:00.000Z');
-    const priorStart = new Date('2026-02-11T12:00:00.000Z');
-    const beforeBothPeriods = new Date('2026-02-11T11:59:59.999Z');
-    const deletedStatus = await statuses.findOneByOrFail({ key: 'deleted' });
-    await users.update(reader.id, { createdAt: beforeBothPeriods });
+    await users.update(reader.id, {
+      createdAt: new Date('2026-09-30T23:59:59.999Z'),
+    });
     await users.update(member.id, {
-      createdAt: new Date('2026-03-13T11:59:59.999Z'),
+      createdAt: new Date('2026-10-01T00:00:00Z'),
       metadata: { mfa_enabled: true },
     });
     await users.update(disabled.id, {
-      createdAt: beforeBothPeriods,
+      createdAt: new Date('2026-12-08T04:00:00Z'),
       status: { id: (await statuses.findOneByOrFail({ key: 'disabled' })).id },
       metadata: { mfa_enabled: true },
     });
     await users.update(deleted.id, {
-      createdAt: priorStart,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: recentStart, mfa_enabled: true },
+      createdAt: new Date('2026-09-01T00:00:00Z'),
+      status: { id: (await statuses.findOneByOrFail({ key: 'deleted' })).id },
+      metadata: {
+        deleted_at: new Date('2026-10-01T00:00:00Z'),
+        mfa_enabled: true,
+      },
     });
-    await users.update(deletedEarlier.id, {
-      createdAt: beforeBothPeriods,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: priorStart },
-    });
-    await users.update(transient.id, {
-      createdAt: recentStart,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: new Date('2026-04-12T11:59:59.999Z') },
-    });
-
-    const sessions = suite.dataSource.getRepository(UserSessionEntity);
-    await sessions.clear();
-    const auth = await signIn(reader.identity.email);
-    const denied = await signIn(member.identity.email);
-    for (const session of await sessions.find())
-      await sessions.update(session.id, { updatedAt: asOf });
-    await sessions.save(
-      sessions.create([
-        { user: reader, active: true, refresh: 'fixture', updatedAt: asOf },
-        { user: reader, active: false, refresh: 'fixture', updatedAt: asOf },
-        { user: reader, active: true, refresh: null, updatedAt: asOf },
-        {
-          user: reader,
-          active: true,
-          refresh: 'fixture',
-          updatedAt: new Date('2000-01-01T00:00:00.000Z'),
-        },
-      ]),
-    );
-
-    await suite.dataSource.getRepository(AuditEventEntity).clear();
-    const audits = app.get(AuditService);
-    for (const [actorType, occurredAt] of [
-      [AuditActorType.USER, recentStart.toISOString()],
-      [AuditActorType.USER, '2026-04-12T11:59:59.999Z'],
-      [AuditActorType.USER, '2026-04-12T12:00:00.000Z'],
-      [AuditActorType.USER, priorStart.toISOString()],
-      [AuditActorType.USER, beforeBothPeriods.toISOString()],
-      [AuditActorType.ADMIN, '2026-04-10T00:00:00.000Z'],
-    ] as const)
-      await audits.record({
-        event: 'identity.summary.test',
-        domain: 'identity',
-        actorType,
-        actorId: reader.id,
-        source: AuditSource.SERVICE,
-        metadata: {},
-        occurredAt: new Date(occurredAt),
-      });
 
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readUsers.bind(metrics);
-    jest.spyOn(metrics, 'readUsers').mockImplementation(() => read(asOf));
+    jest
+      .spyOn(metrics, 'readUsers')
+      .mockImplementation(() => read(new Date('2026-12-08T05:00:00Z')));
     const server = app.getHttpServer();
     const path = '/api/v1/administration/metrics/users';
     await request(server).get(path).expect(401);
     await request(server).get(path).set(denied).expect(403);
     const response = await request(server).get(path).set(auth).expect(200);
     expect(response.body).toEqual({
-      users: { total: 3, netLast30Days: -1, netPrior30Days: 1 },
-      sessions: { active: 3, usersWithActiveSessions: 2 },
-      activity: { last30Days: 2, prior30Days: 1 },
+      users: {
+        total: 3,
+        population: [
+          ...Array.from({ length: 8 }, (_, index) => ({
+            month: `2026-0${index + 1}`,
+            total: 0,
+          })),
+          { month: '2026-09', total: 2 },
+          { month: '2026-10', total: 2 },
+          { month: '2026-11', total: 2 },
+          { month: '2026-12', total: 3 },
+        ],
+      },
       mfa: { enabledUsers: 1, eligibleUsers: 2 },
     });
     await request(server).get(`${ROOT}/${member.id}`).set(auth).expect(200);
@@ -601,12 +566,19 @@ describe('user administration authorization and lifecycle', () => {
       .expect(404);
   });
 
-  it('enforces delete_users and deletes the selected account', async () => {
+  it('denies Administrators and allows System Administrators to remove an unprotected account', async () => {
     const reader = await register('reader@example.test');
     const deleter = await register('deleter@example.test');
     const target = await register('target@example.test');
-    await grant(reader, 'e2e-delete-reader', ['read_users']);
-    await grant(deleter, 'e2e-deleter', ['delete_users']);
+    const roles = suite.dataSource.getRepository(RoleEntity);
+    await assignRole(
+      reader,
+      await roles.findOneByOrFail({ key: ROLE_KEYS.ADMINISTRATOR }),
+    );
+    await assignRole(
+      deleter,
+      await roles.findOneByOrFail({ key: ROLE_KEYS.SYSTEM_ADMINISTRATOR }),
+    );
     await suite.dataSource.getRepository(UserSessionEntity).clear();
     await request(app.getHttpServer())
       .post(`${ROOT}/${target.id}/delete`)
@@ -644,6 +616,44 @@ describe('user administration authorization and lifecycle', () => {
       metadata: { deleted_at: expect.any(Date) },
       identity: { password: null },
     });
+  });
+
+  it('protects System Administrator accounts from removal and self-deletion', async () => {
+    const actor = await register('system-remover@example.test');
+    const target = await register('protected-system@example.test');
+    const role = await suite.dataSource
+      .getRepository(RoleEntity)
+      .findOneByOrFail({
+        key: ROLE_KEYS.SYSTEM_ADMINISTRATOR,
+      });
+    await assignRole(actor, role);
+    await assignRole(target, role);
+
+    const auth = await signIn('system-remover@example.test');
+    await request(app.getHttpServer())
+      .post(ROOT + '/' + target.id + '/delete')
+      .set(auth)
+      .send({
+        expected_version: target.administration_version,
+        reason_code: 'user_request',
+      })
+      .expect(403);
+
+    const agent = request.agent(app.getHttpServer());
+    const csrf = await acquireCsrf(agent);
+    await agent
+      .post('/api/v1/account/delete')
+      .set(auth)
+      .set('x-csrf-token', csrf)
+      .send({ password: 'Valid!Pass1' })
+      .expect(403);
+
+    const users = suite.dataSource.getRepository(UserEntity);
+    for (const user of [actor, target]) {
+      const current = await users.findOneByOrFail({ id: user.id });
+      expect(current.status.key).toBe('active');
+      expect(current.metadata.deleted_at).toBeNull();
+    }
   });
 
   it('rejects stale deletion and allows deletion with the current revision', async () => {

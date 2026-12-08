@@ -68,16 +68,16 @@ Administration user list and detail responses include `version`, backed by `user
 
 The baseline initializes administration revisions at 1. Apply all pending migrations before deploying. An identical completed keyed deletion retry replays the original bodyless 204 response. Changed payloads, including a changed expected_version under a completed key, conflict. A failed stale action leaves no replay claim, so a corrected request can retry; current authentication and permissions still apply. Idempotency keys/request IDs are not substitutes for version checks. Deployment rollback must coordinate client contracts and older writer processes: old versions that do not maintain administration revisions cannot safely coexist with the new concurrency contract.
 
-## User Management summary
+## Account management summary
 
-`GET /api/v1/administration/metrics/users` requires `read_users` and returns four groups of counts.
+`GET /api/v1/administration/metrics/users` requires `read_users` and returns the account total, monthly account population, and MFA counts.
 
-- `users.total` counts non-deleted accounts, matching the directory. `users.netLast30Days` and `users.netPrior30Days` each count account creations minus deletions in their respective windows. A deleted account contributes to creations at its original creation time and to deletions at its recorded deletion time.
-- `sessions.active` uses the same rule as the account session list: active sessions with a stored refresh credential and an update time within the configured refresh cookie lifetime. `sessions.usersWithActiveSessions` counts distinct users in that set.
-- `activity.last30Days` and `activity.prior30Days` count user-initiated audit events in the same two windows.
-- `mfa.eligibleUsers` counts accounts with active status. `mfa.enabledUsers` counts MFA-enabled accounts within that population.
+- `users.total` counts non-deleted accounts, matching the directory.
+- `users.population` contains 12 `{ month, total }` entries from oldest to newest. Month keys use `YYYY-MM` in UTC. Completed months count accounts that existed immediately before the next month began. Months before any accounts existed return zero, and the current month uses `users.total`.
+- `mfa.eligibleUsers` counts accounts with active status.
+- `mfa.enabledUsers` counts MFA-enabled accounts within that population.
 
-Each window spans exactly 30 days (720 hours). The recent window ends at the snapshot time and the prior window ends where the recent window starts. Each includes its start and excludes its end. The portal subtracts the prior count from the recent count for the user and activity comparisons and computes MFA adoption as a percentage.
+The portal divides the enabled count by the eligible count to display MFA adoption. When there are no eligible accounts, the percentage is unavailable.
 
 ## Authentication and request policy
 

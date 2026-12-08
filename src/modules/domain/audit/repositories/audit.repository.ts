@@ -2,13 +2,10 @@ import { DeepPartial } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity.js';
 import { Injectable } from '@nestjs/common';
 import {
-  And,
   Between,
   DataSource,
   EntityManager,
-  LessThan,
   MoreThan,
-  MoreThanOrEqual,
   SelectQueryBuilder,
 } from 'typeorm';
 
@@ -68,17 +65,6 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
       id,
       actor_type: AuditActorType.USER,
       actor_id: userId,
-    });
-  }
-
-  public countUserInitiated(
-    manager: EntityManager,
-    from: Date,
-    to: Date,
-  ): Promise<number> {
-    return this.getRepository(manager).countBy({
-      actor_type: AuditActorType.USER,
-      occurred_at: And(MoreThanOrEqual(from), LessThan(to)),
     });
   }
 

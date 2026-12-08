@@ -1,55 +1,38 @@
 import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 
-describe('UserManagement summary periods', () => {
-  it.each([
-    [
-      '2026-01-12T12:00:00.000Z',
-      '2025-12-13T12:00:00.000Z',
-      '2025-11-13T12:00:00.000Z',
-    ],
-    [
-      '2026-03-31T12:00:00.000Z',
-      '2026-03-01T12:00:00.000Z',
-      '2026-01-30T12:00:00.000Z',
-    ],
-  ])(
-    'uses adjacent rolling 30-day windows at %s',
-    async (asOf, recentStart, priorStart) => {
-      const users = { total: 10, netLast30Days: -2, netPrior30Days: 1 };
-      const mfa = { enabledUsers: 4, eligibleUsers: 8 };
-      const sessions = { active: 5, usersWithActiveSessions: 4 };
-      const countForAdministration = jest
-        .fn()
-        .mockResolvedValue({ users, mfa });
-      const countActiveSessions = jest.fn().mockResolvedValue(sessions);
-      const countUserInitiated = jest
-        .fn()
-        .mockResolvedValueOnce(15)
-        .mockResolvedValueOnce(10);
-      const service = new AdministrationMetricsService(
-        { countForAdministration } as never,
-        { countActiveSessions } as never,
-        { countUserInitiated } as never,
-      );
+describe('Account management summary', () => {
+  it('returns 12 UTC months and uses the current account total for the final month', async () => {
+    const metrics = {
+      users: { total: 10 },
+      historicalTotals: [0, 0, 1, 2, 2, 3, 4, 5, 7, 8, 9],
+      mfa: { enabledUsers: 4, eligibleUsers: 8 },
+    };
+    const countForAdministration = jest.fn().mockResolvedValue(metrics);
+    const service = new AdministrationMetricsService(
+      { countForAdministration } as never,
+      {} as never,
+    );
 
-      await expect(service.readUsers(new Date(asOf))).resolves.toEqual({
-        users,
-        sessions,
-        activity: { last30Days: 15, prior30Days: 10 },
-        mfa,
-      });
-      expect(countForAdministration).toHaveBeenCalledWith(
-        new Date(priorStart),
-        new Date(recentStart),
-        new Date(asOf),
-      );
-      expect(countActiveSessions).toHaveBeenCalledWith(new Date(asOf));
-      expect(countUserInitiated.mock.calls).toEqual([
-        [new Date(recentStart), new Date(asOf)],
-        [new Date(priorStart), new Date(recentStart)],
-      ]);
-    },
-  );
+    const result = await service.readUsers(new Date('2026-01-01T00:00:00Z'));
+
+    expect(result.mfa).toEqual(metrics.mfa);
+    expect(result.users.total).toBe(10);
+    expect(result.users.population).toHaveLength(12);
+    expect(result.users.population[0]).toEqual({ month: '2025-02', total: 0 });
+    expect(result.users.population[1]).toEqual({ month: '2025-03', total: 0 });
+    expect(result.users.population[10]).toEqual({ month: '2025-12', total: 9 });
+    expect(result.users.population[11]).toEqual({
+      month: '2026-01',
+      total: 10,
+    });
+    expect(countForAdministration).toHaveBeenCalledTimes(1);
+    expect(countForAdministration).toHaveBeenCalledWith(
+      Array.from(
+        { length: 11 },
+        (_, index) => new Date(Date.UTC(2025, 2 + index, 1)),
+      ),
+    );
+  });
 });
 
 describe('Audit log summary periods', () => {
@@ -70,7 +53,6 @@ describe('Audit log summary periods', () => {
     const totals = { lastYear: 7, last7Days: 2, last30Days: 4 };
     const rollingTotals = jest.fn().mockResolvedValue(totals);
     const service = new AdministrationMetricsService(
-      {} as never,
       {} as never,
       { calendarTotals, rollingTotals } as never,
     );

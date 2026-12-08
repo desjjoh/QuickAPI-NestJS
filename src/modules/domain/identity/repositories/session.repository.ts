@@ -45,23 +45,6 @@ export class SessionRepository extends MutableDomainRepository<UserSessionEntity
     });
   }
 
-  public async countActive(
-    manager: EntityManager,
-    updatedAfter: Date,
-  ): Promise<{ active: number; usersWithActiveSessions: number }> {
-    const counts = await this.getRepository(manager)
-      .createQueryBuilder('sessions')
-      .select('COUNT(*)', 'active')
-      .addSelect('COUNT(DISTINCT sessions.user)', 'usersWithActiveSessions')
-      .where(activeSessionFilter(updatedAfter))
-      .getRawOne<{ active: string; usersWithActiveSessions: string }>();
-
-    return {
-      active: Number(counts?.active ?? 0),
-      usersWithActiveSessions: Number(counts?.usersWithActiveSessions ?? 0),
-    };
-  }
-
   public revokeAll(manager: EntityManager, userId: string) {
     return manager
       .createQueryBuilder()

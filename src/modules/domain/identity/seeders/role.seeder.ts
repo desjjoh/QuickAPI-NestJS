@@ -38,7 +38,10 @@ export const ROLES_SEED: RoleSeed[] = [
     label: 'Administrator',
     description: 'Administrative access to manage users and retained activity.',
     permissions: [
-      ...Object.values(UserAdministrationPermissions),
+      ...Object.values(UserAdministrationPermissions).filter(
+        (permission) =>
+          permission !== UserAdministrationPermissions.DELETE_USERS,
+      ),
       AuditPermissions.SEARCH_AUDIT,
       AuditPermissions.READ_AUDIT_DETAIL,
     ],
