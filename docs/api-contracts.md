@@ -68,6 +68,20 @@ Administration user list and detail responses include `version`, backed by `user
 
 The baseline initializes administration revisions at 1. Apply all pending migrations before deploying. An identical completed keyed deletion retry replays the original bodyless 204 response. Changed payloads, including a changed expected_version under a completed key, conflict. A failed stale action leaves no replay claim, so a corrected request can retry; current authentication and permissions still apply. Idempotency keys/request IDs are not substitutes for version checks. Deployment rollback must coordinate client contracts and older writer processes: old versions that do not maintain administration revisions cannot safely coexist with the new concurrency contract.
 
+## Audit metrics
+
+`GET /api/v1/administration/metrics/audits` requires `search_audit`. Both
+calendar and summary counts come from 15-minute UTC intervals.
+
+- `startDate` and `endDate` include the local anniversary date through the
+  full current date in the administrator's saved profile time zone. `counts`
+  maps local dates to event counts and omits empty days.
+- `totals.last7Days` and `totals.last30Days` use 168 and 720 hours.
+  `totals.lastYear` uses the UTC anniversary, clamping February 29 to February 28.
+  Each window includes the entire interval containing its start and the live
+  interval. At 14:37 UTC, a cutoff at 14:37 includes events from 14:30 UTC.
+  Calendar days and rolling windows can therefore have different totals.
+
 ## Account management summary
 
 `GET /api/v1/administration/metrics/users` requires `read_users` and returns the account total, monthly account population, and MFA counts.

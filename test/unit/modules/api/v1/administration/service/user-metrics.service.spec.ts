@@ -37,39 +37,43 @@ describe('Account management summary', () => {
 
 describe('Audit log summary periods', () => {
   it.each([
-    ['2026-12-02T02:48:00Z', '2025-12-02T02:48:00Z', 365],
-    ['2024-02-29T02:48:00Z', '2023-02-28T02:48:00Z', 366],
-    ['2025-02-28T02:48:00Z', '2024-02-28T02:48:00Z', 366],
-  ])('uses an exact yearly window ending at %s', async (end, start, days) => {
-    const asOf = new Date(end);
-    const timeZone = 'America/Toronto';
-    const startDate = '2023-02-27';
-    const endDate = '2024-02-28';
-    const calendarTotals = jest.fn().mockResolvedValue({
-      startDate,
-      endDate,
-      dailyTotals: [{ occurred_on: startDate, event_count: 9 }],
-    });
-    const totals = { lastYear: 7, last7Days: 2, last30Days: 4 };
-    const rollingTotals = jest.fn().mockResolvedValue(totals);
-    const service = new AdministrationMetricsService(
-      {} as never,
-      { calendarTotals, rollingTotals } as never,
-    );
+    ['2026-12-02T02:48:00Z', '2025-12-02T02:45:00Z', '2026-12-02T02:45:00Z'],
+    ['2024-02-29T02:48:00Z', '2023-02-28T02:45:00Z', '2024-02-29T02:45:00Z'],
+    ['2025-02-28T02:48:00Z', '2024-02-28T02:45:00Z', '2025-02-28T02:45:00Z'],
+    ['2026-01-01T00:00:00Z', '2025-01-01T00:00:00Z', '2026-01-01T00:00:00Z'],
+  ])(
+    'includes the complete cutoff and current intervals at %s',
+    async (end, start, current) => {
+      const asOf = new Date(end);
+      const interval = new Date(current);
+      const timeZone = 'America/Toronto';
+      const startDate = '2023-02-27';
+      const endDate = '2024-02-28';
+      const calendarTotals = jest.fn().mockResolvedValue({
+        startDate,
+        endDate,
+        dailyTotals: [{ occurred_on: startDate, event_count: 9 }],
+      });
+      const totals = { lastYear: 7, last7Days: 2, last30Days: 4 };
+      const rollingTotals = jest.fn().mockResolvedValue(totals);
+      const service = new AdministrationMetricsService(
+        {} as never,
+        { calendarTotals, rollingTotals } as never,
+      );
 
-    await expect(service.readAudits(timeZone, asOf)).resolves.toEqual({
-      startDate,
-      endDate,
-      counts: { [startDate]: 9 },
-      totals,
-    });
-    expect(calendarTotals).toHaveBeenCalledWith(timeZone, asOf);
-    expect(rollingTotals).toHaveBeenCalledWith(
-      new Date(start),
-      new Date(asOf.getTime() - 720 * 60 * 60 * 1000),
-      new Date(asOf.getTime() - 168 * 60 * 60 * 1000),
-      asOf,
-    );
-    expect(asOf.getTime() - Date.parse(start)).toBe(days * 86_400_000);
-  });
+      await expect(service.readAudits(timeZone, asOf)).resolves.toEqual({
+        startDate,
+        endDate,
+        counts: { [startDate]: 9 },
+        totals,
+      });
+      expect(calendarTotals).toHaveBeenCalledWith(timeZone, asOf);
+      expect(rollingTotals).toHaveBeenCalledWith(
+        new Date(start),
+        new Date(interval.getTime() - 720 * 60 * 60 * 1000),
+        new Date(interval.getTime() - 168 * 60 * 60 * 1000),
+        interval,
+      );
+    },
+  );
 });

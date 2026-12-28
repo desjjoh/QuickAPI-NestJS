@@ -27,7 +27,7 @@ import {
   PutStorageObjectInput,
 } from '@/modules/system/storage/types/storage.types';
 import { TimezoneEntity } from '@/modules/domain/library/entities/time-zone.entity';
-import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
+import { AuditIntervalTotalEntity } from '@/modules/domain/audit/entities/audit-interval-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
@@ -191,6 +191,71 @@ describe('user administration authorization and lifecycle', () => {
       .expect(403);
   });
 
+  it('sorts status keys in both directions before paginating search results', async () => {
+    const reader = await register('status-sort-reader@example.test');
+    const first = await register('status-sort-first@example.test');
+    const second = await register('status-sort-second@example.test');
+    const disabled = await register('status-sort-disabled@example.test');
+    const locked = await register('status-sort-locked@example.test');
+    const deleted = await register('status-sort-deleted@example.test');
+    await register('excluded@example.test');
+    await grant(reader, 'e2e-status-sort-reader', ['read_users']);
+
+    const users = suite.dataSource.getRepository(UserEntity);
+    const statuses = suite.dataSource.getRepository(AccountStatusEntity);
+    for (const [user, key] of [
+      [disabled, 'disabled'],
+      [locked, 'locked'],
+      [deleted, 'deleted'],
+    ] as const) {
+      const status = await statuses.findOneByOrFail({ key });
+      await users.update(user.id, { status: { id: status.id } });
+    }
+
+    const auth = await signIn(reader.identity.email);
+    async function list(order: 'ASC' | 'DESC') {
+      const rows: Array<{ id: string; status: { key: string } }> = [];
+      for (const page of [1, 2, 3]) {
+        const response = await request(app.getHttpServer())
+          .get(ROOT)
+          .set(auth)
+          .query({
+            search: 'status-sort-',
+            sort: 'status',
+            order,
+            take: 2,
+            page,
+          })
+          .expect(200);
+        expect(response.body.meta.itemCount).toBe(5);
+        rows.push(...response.body.data);
+      }
+      return rows;
+    }
+
+    const ascending = await list('ASC');
+    const descending = await list('DESC');
+    expect(ascending.map(({ status }) => status.key)).toEqual([
+      'active',
+      'active',
+      'active',
+      'disabled',
+      'locked',
+    ]);
+    expect(descending.map(({ status }) => status.key)).toEqual([
+      'locked',
+      'disabled',
+      'active',
+      'active',
+      'active',
+    ]);
+
+    const activeIds = ascending.slice(0, 3).map(({ id }) => id);
+    const descendingActiveIds = descending.slice(2).map(({ id }) => id);
+    expect(activeIds).toEqual([first.id, reader.id, second.id]);
+    expect(descendingActiveIds).toEqual([second.id, reader.id, first.id]);
+  });
+
   it('returns the account total, UTC population history, and MFA counts only to callers with read_users', async () => {
     const reader = await register('summary-reader@example.test');
     const member = await register('summary-member@example.test');
@@ -269,7 +334,7 @@ describe('user administration authorization and lifecycle', () => {
     const utcAuth = await signIn('audit-metrics-utc@example.test');
     const denied = await signIn('audit-metrics-unrelated@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const audit = app.get(AuditService);
     const record = (occurredAt: string) =>
       audit.record({
@@ -298,6 +363,8 @@ describe('user administration authorization and lifecycle', () => {
     ])
       await record(instant);
 
+    // Simulate archived events. The calendar and summaries must survive.
+    await suite.dataSource.getRepository(AuditEventEntity).clear();
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
     const asOf = new Date('2026-11-30T21:48:00-05:00');
@@ -323,7 +390,7 @@ describe('user administration authorization and lifecycle', () => {
         '2026-11-23': 2,
         '2026-11-30': 2,
       },
-      totals: { lastYear: 9, last7Days: 2, last30Days: 7 },
+      totals: { lastYear: 11, last7Days: 4, last30Days: 9 },
     });
 
     const utcResponse = await request(server)
@@ -352,7 +419,7 @@ describe('user administration authorization and lifecycle', () => {
     expect(updated.body).toEqual({
       ...response.body,
       counts: { ...response.body.counts, '2026-11-30': 3 },
-      totals: { lastYear: 10, last7Days: 3, last30Days: 8 },
+      totals: { lastYear: 12, last7Days: 5, last30Days: 10 },
     });
   });
 
@@ -361,7 +428,7 @@ describe('user administration authorization and lifecycle', () => {
     await grant(reader, 'e2e-audit-metrics-retry', ['search_audit']);
     const auth = await signIn('audit-metrics-retry@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const rollingTotals = jest
       .spyOn(app.get(AuditQueryService), 'rollingTotals')
       .mockRejectedValueOnce(new Error('Audit totals read failed'));
@@ -385,7 +452,7 @@ describe('user administration authorization and lifecycle', () => {
     await grant(reader, 'e2e-audit-metrics-empty', ['search_audit']);
     const auth = await signIn('audit-metrics-empty@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
     const asOf = new Date('2024-03-01T02:48:00Z');

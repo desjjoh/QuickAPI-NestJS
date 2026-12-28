@@ -42,7 +42,7 @@ export class AdministrationMetricsController {
   @ApiOperation({
     summary: 'Read Audit log metrics',
     description:
-      'Returns calendar counts in the administrator’s profile time zone and rolling totals ending at the request time.',
+      'Returns calendar counts in the administrator’s profile time zone and rolling totals from the start of each cutoff’s 15-minute interval through the live interval.',
   })
   @ApiOkResponse({ type: AuditAdministrationMetricsDto })
   @Permissions(PERMISSION_MATRIX[PermissionDomain.AUDIT].SEARCH_AUDIT)

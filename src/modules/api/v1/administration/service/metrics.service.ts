@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { auditIntervalStart } from '@/modules/domain/audit/helpers/audit-interval';
 import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
 import { UserService } from '@/modules/domain/identity/services/user.service';
 import type { AuditAdministrationMetricsDto } from '../models/audit-metrics.model';
@@ -42,18 +43,28 @@ export class AdministrationMetricsService {
     timeZone: string,
     asOf = new Date(),
   ): Promise<AuditAdministrationMetricsDto> {
-    const lastYearStart = new Date(asOf);
+    const currentInterval = auditIntervalStart(asOf);
+    const lastYearStart = new Date(currentInterval);
 
     lastYearStart.setUTCFullYear(asOf.getUTCFullYear() - 1);
     // Preserve the time of day when clamping a leap-day anniversary.
     if (lastYearStart.getUTCMonth() !== asOf.getUTCMonth())
       lastYearStart.setUTCDate(0);
 
-    const last7Start = new Date(asOf.getTime() - 7 * dayMilliseconds);
-    const last30Start = new Date(asOf.getTime() - 30 * dayMilliseconds);
+    const last7Start = new Date(
+      currentInterval.getTime() - 7 * dayMilliseconds,
+    );
+    const last30Start = new Date(
+      currentInterval.getTime() - 30 * dayMilliseconds,
+    );
     const [{ startDate, endDate, dailyTotals }, totals] = await Promise.all([
       this.audit.calendarTotals(timeZone, asOf),
-      this.audit.rollingTotals(lastYearStart, last30Start, last7Start, asOf),
+      this.audit.rollingTotals(
+        lastYearStart,
+        last30Start,
+        last7Start,
+        currentInterval,
+      ),
     ]);
     const counts = Object.fromEntries(
       dailyTotals.map(({ occurred_on, event_count }) => [

@@ -6,6 +6,7 @@ import {
   type Repository,
 } from 'typeorm';
 
+import { Order } from '@/common/models/pagination.model';
 import { UserPaginationOptions } from '@/modules/domain/identity/models/user.model';
 import { UserRepository } from '@/modules/domain/identity/repositories/user.repository';
 
@@ -106,6 +107,31 @@ describe('UserRepository', () => {
       } as unknown as UserPaginationOptions);
 
       expect(builder.orderBy).toHaveBeenCalledWith({ [sort]: 'ASC' });
+    },
+  );
+
+  it.each([Order.ASC, Order.DESC])(
+    'sorts by status key in %s order with email as a tie-breaker',
+    async (order) => {
+      const { builder, manager, repository } = setup();
+
+      await repository.paginate(
+        manager,
+        Object.assign(new UserPaginationOptions(), {
+          sort: 'status',
+          order,
+          search: 'Ada',
+          page: 2,
+          take: 20,
+        }),
+      );
+
+      expect(builder.orderBy).toHaveBeenCalledWith({
+        'status.key': order,
+        'user.identity.email': order,
+      });
+      expect(builder.take).toHaveBeenCalledWith(20);
+      expect(builder.skip).toHaveBeenCalledWith(20);
     },
   );
 

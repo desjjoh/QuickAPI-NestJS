@@ -26,6 +26,10 @@ export class UserRepository extends MutableDomainRepository<UserEntity> {
     pageOptions: UserPaginationOptions,
   ): Promise<[UserEntity[], number]> {
     const { sort, search, order, take, skip } = pageOptions;
+    const sortByStatus = sort === 'status';
+    const ordering = { [sortByStatus ? 'status.key' : sort]: order };
+
+    if (sortByStatus) ordering['user.identity.email'] = order;
 
     return this.getRepository(manager)
       .createQueryBuilder('user')
@@ -57,7 +61,7 @@ export class UserRepository extends MutableDomainRepository<UserEntity> {
         "CONCAT(profile.name.first, ' ', profile.name.last)",
         'fullname',
       )
-      .orderBy({ [sort]: order })
+      .orderBy(ordering)
       .take(take)
       .skip(skip)
       .getManyAndCount();

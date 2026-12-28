@@ -24,6 +24,7 @@ enum SORT_OPTIONS {
   EMAIL = 'user.identity.email',
   NAME = 'fullname',
   LAST_SIGN_IN = 'user.metadata.last_sign_in',
+  STATUS = 'status',
 }
 
 export class UserPaginationOptions extends PaginationOptions {
