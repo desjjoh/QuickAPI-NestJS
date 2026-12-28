@@ -2,6 +2,7 @@ import { applicationManager } from '@/common/helpers/transaction.helper';
 import { randomUUID } from 'node:crypto';
 import {
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -82,6 +83,14 @@ export class UserLifecycleService {
     });
 
     if (isUserDeleted(current)) throw new NotFoundException('User not found.');
+    if (
+      current.roles?.some(({ key }) => key === ROLE_KEYS.SYSTEM_ADMINISTRATOR)
+    ) {
+      throw new ForbiddenException(
+        'System Administrator accounts cannot be deleted.',
+      );
+    }
+
     const deleted = await this.references.getAccountStatus(
       ACCOUNT_STATUS_KEYS.DELETED,
       manager,

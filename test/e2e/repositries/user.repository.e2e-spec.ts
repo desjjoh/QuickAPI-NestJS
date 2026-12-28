@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { EntityManager, type DataSource } from 'typeorm';
 import { TransactionLifecycle } from '@/common/helpers/transaction.helper';
@@ -16,7 +16,6 @@ import { UserRepository } from '@/modules/domain/identity/repositories/user.repo
 import { UserService } from '@/modules/domain/identity/services/user.service';
 import { IdentityReferenceService } from '@/modules/domain/identity/services/identity-reference.service';
 import { RefreshService } from '@/modules/domain/identity/services/refresh.service';
-import { UserAdministrationService } from '@/modules/domain/identity/services/user-administration.service';
 import { UserLifecycleService } from '@/modules/domain/identity/services/user-lifecycle.service';
 import { UserProfileService } from '@/modules/domain/identity/services/user-profile.service';
 import { SessionRepository } from '@/modules/domain/identity/repositories/session.repository';
@@ -39,7 +38,6 @@ describe('UserRepository (disposable MySQL)', () => {
   let userService: UserService;
   let lifecycle: UserLifecycleService;
   let userProfile: UserProfileService;
-  let administration: UserAdministrationService;
   let refresh: RefreshService;
   let imageService: {
     remove: jest.Mock<ImageService['remove']>;
@@ -73,12 +71,6 @@ describe('UserRepository (disposable MySQL)', () => {
       new SessionRepository(dataSource),
       {} as never,
       {} as never,
-    );
-    administration = new UserAdministrationService(
-      userService,
-      repository,
-      references,
-      refresh,
     );
   });
 
@@ -299,7 +291,7 @@ describe('UserRepository (disposable MySQL)', () => {
     },
   );
 
-  describe('administrative updates', () => {
+  describe('account visibility', () => {
     it('keeps an active account visible even when its name resembles a deletion label', async () => {
       const user = await createUser();
       await dataSource.manager.update(
@@ -318,76 +310,6 @@ describe('UserRepository (disposable MySQL)', () => {
       expect(
         (await repository.findAll(dataSource.manager)).map((entry) => entry.id),
       ).toContain(user.id);
-    });
-
-    it('replaces a valid status', async () => {
-      const user = await createUser();
-      const disabled = await dataSource
-        .getRepository(AccountStatusEntity)
-        .findOneByOrFail({ key: 'disabled' });
-      await expect(
-        administration.updateAdministration(user, {
-          expected_version: user.administration_version,
-          status_id: disabled.id,
-        }),
-      ).resolves.toMatchObject({ status: { key: 'disabled' } });
-    });
-
-    it('rejects an unknown status without changing existing data', async () => {
-      const user = await createUser();
-      await expect(
-        administration.updateAdministration(user, {
-          expected_version: user.administration_version,
-          status_id: 'unknown-status',
-        }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      await expect(userService.findByIdOrFail(user.id)).resolves.toMatchObject({
-        status: { key: 'active' },
-        roles: [expect.objectContaining({ key: 'user' })],
-      });
-    });
-
-    it('replaces roles with valid persisted roles', async () => {
-      const user = await createUser();
-      const administrator = await dataSource
-        .getRepository(RoleEntity)
-        .findOneByOrFail({ key: 'system-administrator' });
-      const updated = await administration.updateAdministration(user, {
-        expected_version: user.administration_version,
-        role_ids: [administrator.id],
-      });
-      expect(updated.roles?.map(({ key }) => key)).toEqual([
-        'system-administrator',
-      ]);
-    });
-
-    it('rejects one or more unknown roles and preserves status and roles', async () => {
-      const user = await createUser();
-      const disabled = await dataSource
-        .getRepository(AccountStatusEntity)
-        .findOneByOrFail({ key: 'disabled' });
-      const administrator = await dataSource
-        .getRepository(RoleEntity)
-        .findOneByOrFail({ key: 'system-administrator' });
-      await expect(
-        administration.updateAdministration(user, {
-          expected_version: user.administration_version,
-          status_id: disabled.id,
-          role_ids: [administrator.id, 'unknown-role'],
-        }),
-      ).rejects.toBeInstanceOf(BadRequestException);
-      const unchanged = await userService.findByIdOrFail(user.id);
-      expect(unchanged.status.key).toBe('active');
-      expect(unchanged.roles?.map(({ key }) => key)).toEqual(['user']);
-    });
-
-    it('supports removing every role with an empty replacement', async () => {
-      const user = await createUser();
-      const updated = await administration.updateAdministration(user, {
-        expected_version: user.administration_version,
-        role_ids: [],
-      });
-      expect(updated.roles).toEqual([]);
     });
   });
 });

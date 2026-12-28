@@ -13,7 +13,6 @@ import {
   HttpCode,
   HttpStatus,
   Param,
-  Patch,
   Post,
   Query,
   UseGuards,
@@ -34,7 +33,6 @@ import { NanoIdParamPipe } from '@/common/pipes/nanoid.pipe';
 import { UserAdminService } from '../service/users.service';
 import { throttlePolicies } from '@/config/throttle-policy.config';
 import { Throttle } from '@nestjs/throttler';
-import { UpdateUserAdministrationDto } from '../models/update-user.model';
 import { UserAdministrationActionDto } from '../models/user-action.model';
 import { UserAdministrationSummaryPageDto } from '../models/user-summary.model';
 import { UserAdministrationDto } from '@/modules/domain/identity/models/user-administration.model';
@@ -61,7 +59,7 @@ export class UserAdministrationController {
   @ApiOperation({
     summary: 'List paginated users',
     description:
-      'Returns paginated user summaries with email, name, avatar URL, roles, status, and the administration version required for edits and deletion. Supports sorting and search.',
+      'Returns paginated user summaries with email, name, avatar URL, roles, status, and the administration version required for deletion. Supports sorting and search.',
   })
   @ApiOkResponse({
     description: 'Paginated user records returned successfully.',
@@ -76,39 +74,12 @@ export class UserAdministrationController {
     return this.svc.paginateUsers(pageOptions);
   }
 
-  @Patch(':id')
-  @Idempotent('identity.administration.user.update')
-  @Throttle({ default: throttlePolicies.administrationMutation })
-  @ApiOperation({
-    summary: 'Update a user account',
-    description:
-      'Updates account status or replaces roles using the required expected_version from an administration read. Stale actions return 409 without mutation or success audit. Successful actions advance version once, including no-op edits. An identical Idempotency-Key retry returns the original response without reapplying changes.',
-  })
-  @ApiOkResponse({ type: UserAdministrationDto })
-  @ApiConflictResponse({
-    description:
-      'Stale expected_version, changed keyed payload, or overlapping keyed request.',
-  })
-  @ApiUnprocessableEntityResponse({
-    description: 'A valid expected_version and reason_code are required.',
-  })
-  @Permissions(
-    PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION].UPDATE_USERS,
-  )
-  @EntityIdParam
-  public async updateUserById(
-    @Param('id', NanoIdParamPipe) id: string,
-    @Body() dto: UpdateUserAdministrationDto,
-  ): Promise<UserAdministrationDto> {
-    return this.svc.updateUser(id, dto);
-  }
-
   // GET /:id
   @Get(':id')
   @ApiOperation({
     summary: 'Get user by ID',
     description:
-      'Returns a user administration record with identity, profile, roles, permission data and version. Send version as expected_version for updates or deletion.',
+      'Returns a user administration record with identity, profile, roles, permission data and version. Send version as expected_version for deletion.',
   })
   @ApiOkResponse({
     description: 'User record returned successfully.',

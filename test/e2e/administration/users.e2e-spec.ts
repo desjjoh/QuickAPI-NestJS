@@ -1,11 +1,8 @@
-import { RequestTransactionService } from '@/modules/system/transactions/services/request-transaction.service';
 import type { INestApplication } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { getOptionsToken } from '@nestjs/throttler';
 import request from 'supertest';
 import { jest } from '@jest/globals';
-
-import { RequestContext } from '@/common/store/request-context.store';
 
 import {
   AuditActorType,
@@ -17,6 +14,7 @@ import {
 
 import { PermissionEntity } from '@/modules/domain/identity/entities/permission.entity';
 import { RoleEntity } from '@/modules/domain/identity/entities/role.entity';
+import { ROLE_KEYS } from '@/modules/domain/identity/seeders/role.seeder';
 import { AccountStatusEntity } from '@/modules/domain/identity/entities/accountstatus.entity';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { drainStorageCleanup } from '../../helpers/storage-cleanup';
@@ -29,12 +27,10 @@ import {
   PutStorageObjectInput,
 } from '@/modules/system/storage/types/storage.types';
 import { TimezoneEntity } from '@/modules/domain/library/entities/time-zone.entity';
-import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
+import { AuditIntervalTotalEntity } from '@/modules/domain/audit/entities/audit-interval-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
-import { UserAdministrationService } from '@/modules/domain/identity/services/user-administration.service';
-import { UserAdminService } from '@/modules/api/v1/administration/service/users.service';
 import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 import { EmailService } from '@/modules/system/email/services/email.service';
 
@@ -154,12 +150,16 @@ describe('user administration authorization and lifecycle', () => {
         permissions,
       }),
     );
+    await assignRole(user, role);
+    return role;
+  }
+
+  async function assignRole(user: UserEntity, role: RoleEntity) {
     await suite.dataSource
       .createQueryBuilder()
       .relation(UserEntity, 'roles')
       .of(user.id)
       .add(role.id);
-    return role;
   }
 
   async function signIn(address: string): Promise<Auth> {
@@ -191,102 +191,127 @@ describe('user administration authorization and lifecycle', () => {
       .expect(403);
   });
 
-  it('returns grouped user summary counts only to callers with read_users', async () => {
-    const asOf = new Date('2026-04-12T12:00:00.000Z');
+  it('sorts status keys in both directions before paginating search results', async () => {
+    const reader = await register('status-sort-reader@example.test');
+    const first = await register('status-sort-first@example.test');
+    const second = await register('status-sort-second@example.test');
+    const disabled = await register('status-sort-disabled@example.test');
+    const locked = await register('status-sort-locked@example.test');
+    const deleted = await register('status-sort-deleted@example.test');
+    await register('excluded@example.test');
+    await grant(reader, 'e2e-status-sort-reader', ['read_users']);
+
+    const users = suite.dataSource.getRepository(UserEntity);
+    const statuses = suite.dataSource.getRepository(AccountStatusEntity);
+    for (const [user, key] of [
+      [disabled, 'disabled'],
+      [locked, 'locked'],
+      [deleted, 'deleted'],
+    ] as const) {
+      const status = await statuses.findOneByOrFail({ key });
+      await users.update(user.id, { status: { id: status.id } });
+    }
+
+    const auth = await signIn(reader.identity.email);
+    async function list(order: 'ASC' | 'DESC') {
+      const rows: Array<{ id: string; status: { key: string } }> = [];
+      for (const page of [1, 2, 3]) {
+        const response = await request(app.getHttpServer())
+          .get(ROOT)
+          .set(auth)
+          .query({
+            search: 'status-sort-',
+            sort: 'status',
+            order,
+            take: 2,
+            page,
+          })
+          .expect(200);
+        expect(response.body.meta.itemCount).toBe(5);
+        rows.push(...response.body.data);
+      }
+      return rows;
+    }
+
+    const ascending = await list('ASC');
+    const descending = await list('DESC');
+    expect(ascending.map(({ status }) => status.key)).toEqual([
+      'active',
+      'active',
+      'active',
+      'disabled',
+      'locked',
+    ]);
+    expect(descending.map(({ status }) => status.key)).toEqual([
+      'locked',
+      'disabled',
+      'active',
+      'active',
+      'active',
+    ]);
+
+    const activeIds = ascending.slice(0, 3).map(({ id }) => id);
+    const descendingActiveIds = descending.slice(2).map(({ id }) => id);
+    expect(activeIds).toEqual([first.id, reader.id, second.id]);
+    expect(descendingActiveIds).toEqual([second.id, reader.id, first.id]);
+  });
+
+  it('returns the account total, UTC population history, and MFA counts only to callers with read_users', async () => {
     const reader = await register('summary-reader@example.test');
     const member = await register('summary-member@example.test');
     const disabled = await register('summary-disabled@example.test');
     const deleted = await register('summary-deleted@example.test');
-    const deletedEarlier = await register(
-      'summary-deleted-earlier@example.test',
-    );
-    const transient = await register('summary-transient@example.test');
     await grant(reader, 'e2e-summary-reader', ['read_users']);
 
+    const auth = await signIn(reader.identity.email);
+    const denied = await signIn(member.identity.email);
     const users = suite.dataSource.getRepository(UserEntity);
     const statuses = suite.dataSource.getRepository(AccountStatusEntity);
-    const recentStart = new Date('2026-03-13T12:00:00.000Z');
-    const priorStart = new Date('2026-02-11T12:00:00.000Z');
-    const beforeBothPeriods = new Date('2026-02-11T11:59:59.999Z');
-    const deletedStatus = await statuses.findOneByOrFail({ key: 'deleted' });
-    await users.update(reader.id, { createdAt: beforeBothPeriods });
+    await users.update(reader.id, {
+      createdAt: new Date('2026-09-30T23:59:59.999Z'),
+    });
     await users.update(member.id, {
-      createdAt: new Date('2026-03-13T11:59:59.999Z'),
+      createdAt: new Date('2026-10-01T00:00:00Z'),
       metadata: { mfa_enabled: true },
     });
     await users.update(disabled.id, {
-      createdAt: beforeBothPeriods,
+      createdAt: new Date('2026-12-08T04:00:00Z'),
       status: { id: (await statuses.findOneByOrFail({ key: 'disabled' })).id },
       metadata: { mfa_enabled: true },
     });
     await users.update(deleted.id, {
-      createdAt: priorStart,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: recentStart, mfa_enabled: true },
+      createdAt: new Date('2026-09-01T00:00:00Z'),
+      status: { id: (await statuses.findOneByOrFail({ key: 'deleted' })).id },
+      metadata: {
+        deleted_at: new Date('2026-10-01T00:00:00Z'),
+        mfa_enabled: true,
+      },
     });
-    await users.update(deletedEarlier.id, {
-      createdAt: beforeBothPeriods,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: priorStart },
-    });
-    await users.update(transient.id, {
-      createdAt: recentStart,
-      status: { id: deletedStatus.id },
-      metadata: { deleted_at: new Date('2026-04-12T11:59:59.999Z') },
-    });
-
-    const sessions = suite.dataSource.getRepository(UserSessionEntity);
-    await sessions.clear();
-    const auth = await signIn(reader.identity.email);
-    const denied = await signIn(member.identity.email);
-    for (const session of await sessions.find())
-      await sessions.update(session.id, { updatedAt: asOf });
-    await sessions.save(
-      sessions.create([
-        { user: reader, active: true, refresh: 'fixture', updatedAt: asOf },
-        { user: reader, active: false, refresh: 'fixture', updatedAt: asOf },
-        { user: reader, active: true, refresh: null, updatedAt: asOf },
-        {
-          user: reader,
-          active: true,
-          refresh: 'fixture',
-          updatedAt: new Date('2000-01-01T00:00:00.000Z'),
-        },
-      ]),
-    );
-
-    await suite.dataSource.getRepository(AuditEventEntity).clear();
-    const audits = app.get(AuditService);
-    for (const [actorType, occurredAt] of [
-      [AuditActorType.USER, recentStart.toISOString()],
-      [AuditActorType.USER, '2026-04-12T11:59:59.999Z'],
-      [AuditActorType.USER, '2026-04-12T12:00:00.000Z'],
-      [AuditActorType.USER, priorStart.toISOString()],
-      [AuditActorType.USER, beforeBothPeriods.toISOString()],
-      [AuditActorType.ADMIN, '2026-04-10T00:00:00.000Z'],
-    ] as const)
-      await audits.record({
-        event: 'identity.summary.test',
-        domain: 'identity',
-        actorType,
-        actorId: reader.id,
-        source: AuditSource.SERVICE,
-        metadata: {},
-        occurredAt: new Date(occurredAt),
-      });
 
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readUsers.bind(metrics);
-    jest.spyOn(metrics, 'readUsers').mockImplementation(() => read(asOf));
+    jest
+      .spyOn(metrics, 'readUsers')
+      .mockImplementation(() => read(new Date('2026-12-08T05:00:00Z')));
     const server = app.getHttpServer();
     const path = '/api/v1/administration/metrics/users';
     await request(server).get(path).expect(401);
     await request(server).get(path).set(denied).expect(403);
     const response = await request(server).get(path).set(auth).expect(200);
     expect(response.body).toEqual({
-      users: { total: 3, netLast30Days: -1, netPrior30Days: 1 },
-      sessions: { active: 3, usersWithActiveSessions: 2 },
-      activity: { last30Days: 2, prior30Days: 1 },
+      users: {
+        total: 3,
+        population: [
+          ...Array.from({ length: 8 }, (_, index) => ({
+            month: `2026-0${index + 1}`,
+            total: 0,
+          })),
+          { month: '2026-09', total: 2 },
+          { month: '2026-10', total: 2 },
+          { month: '2026-11', total: 2 },
+          { month: '2026-12', total: 3 },
+        ],
+      },
       mfa: { enabledUsers: 1, eligibleUsers: 2 },
     });
     await request(server).get(`${ROOT}/${member.id}`).set(auth).expect(200);
@@ -309,7 +334,7 @@ describe('user administration authorization and lifecycle', () => {
     const utcAuth = await signIn('audit-metrics-utc@example.test');
     const denied = await signIn('audit-metrics-unrelated@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const audit = app.get(AuditService);
     const record = (occurredAt: string) =>
       audit.record({
@@ -338,6 +363,8 @@ describe('user administration authorization and lifecycle', () => {
     ])
       await record(instant);
 
+    // Simulate archived events. The calendar and summaries must survive.
+    await suite.dataSource.getRepository(AuditEventEntity).clear();
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
     const asOf = new Date('2026-11-30T21:48:00-05:00');
@@ -363,7 +390,7 @@ describe('user administration authorization and lifecycle', () => {
         '2026-11-23': 2,
         '2026-11-30': 2,
       },
-      totals: { lastYear: 9, last7Days: 2, last30Days: 7 },
+      totals: { lastYear: 11, last7Days: 4, last30Days: 9 },
     });
 
     const utcResponse = await request(server)
@@ -392,7 +419,7 @@ describe('user administration authorization and lifecycle', () => {
     expect(updated.body).toEqual({
       ...response.body,
       counts: { ...response.body.counts, '2026-11-30': 3 },
-      totals: { lastYear: 10, last7Days: 3, last30Days: 8 },
+      totals: { lastYear: 12, last7Days: 5, last30Days: 10 },
     });
   });
 
@@ -401,7 +428,7 @@ describe('user administration authorization and lifecycle', () => {
     await grant(reader, 'e2e-audit-metrics-retry', ['search_audit']);
     const auth = await signIn('audit-metrics-retry@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const rollingTotals = jest
       .spyOn(app.get(AuditQueryService), 'rollingTotals')
       .mockRejectedValueOnce(new Error('Audit totals read failed'));
@@ -425,7 +452,7 @@ describe('user administration authorization and lifecycle', () => {
     await grant(reader, 'e2e-audit-metrics-empty', ['search_audit']);
     const auth = await signIn('audit-metrics-empty@example.test');
     await suite.dataSource.getRepository(AuditEventEntity).clear();
-    await suite.dataSource.getRepository(AuditDailyTotalEntity).clear();
+    await suite.dataSource.getRepository(AuditIntervalTotalEntity).clear();
     const metrics = app.get(AdministrationMetricsService);
     const read = metrics.readAudits.bind(metrics);
     const asOf = new Date('2024-03-01T02:48:00Z');
@@ -507,15 +534,6 @@ describe('user administration authorization and lifecycle', () => {
       list.body.data.find((item: { id: string }) => item.id === reader.id)
         .profile.media,
     ).toEqual({ avatar: null });
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(auth)
-      .send({
-        expected_version: target.administration_version,
-        role_ids: [],
-        reason_code: 'access_review',
-      })
-      .expect(403);
   });
 
   it('documents the response schemas for list and detail routes', () => {
@@ -599,75 +617,35 @@ describe('user administration authorization and lifecycle', () => {
       });
     }
   });
-  it('allows only update_users (or all permissions) to update users', async () => {
-    const updater = await register('updater@example.test');
-    const reader = await register('update-reader@example.test');
-    const superuser = await register('all@example.test');
-    const target = await register('target@example.test');
-    const assigned = await grant(target, 'e2e-target-role', []);
-    await grant(updater, 'e2e-updater', ['update_users']);
-    await grant(reader, 'e2e-update-reader', ['read_users']);
-    await grant(superuser, 'e2e-all', ['has_all_permissions']);
-    await suite.dataSource.getRepository(UserSessionEntity).clear();
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
+  it('does not expose the retired user edit route', async () => {
+    const admin = await register('retired-edit-admin@example.test');
+    const target = await register('retired-edit-target@example.test');
+    await grant(admin, 'e2e-retired-edit-admin', ['has_all_permissions']);
+    const auth = await signIn('retired-edit-admin@example.test');
     await request(app.getHttpServer())
       .patch(`${ROOT}/${target.id}`)
+      .set(auth)
       .send({
         expected_version: target.administration_version,
-        status_id: disabled.id,
-        reason_code: 'policy_enforcement',
-      })
-      .expect(401);
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('update-reader@example.test'))
-      .send({
-        expected_version: target.administration_version,
-        status_id: disabled.id,
-        reason_code: 'policy_enforcement',
-      })
-      .expect(403);
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('updater@example.test'))
-      .send({ status_id: disabled.id })
-      .expect(422);
-    const updated = await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('updater@example.test'))
-      .send({
-        expected_version: target.administration_version,
-        status_id: disabled.id,
         role_ids: [],
-        reason_code: 'policy_enforcement',
+        reason_code: 'access_review',
       })
-      .expect(200);
-    expect(updated.body).toMatchObject({
-      status: { key: 'disabled' },
-      roles: [],
-      identity: { email: target.identity.email },
-      profile: { personal: expect.any(Object), region: expect.any(Object) },
-      metadata: expect.any(Object),
-      updatedAt: expect.any(String),
-      version: target.administration_version + 1,
-    });
-    expect(updated.body.roles).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: assigned.id })]),
-    );
-    await request(app.getHttpServer())
-      .get(`${ROOT}/${target.id}`)
-      .set(await signIn('all@example.test'))
-      .expect(200);
+      .expect(404);
   });
 
-  it('enforces delete_users and deletes the selected account', async () => {
+  it('denies Administrators and allows System Administrators to remove an unprotected account', async () => {
     const reader = await register('reader@example.test');
     const deleter = await register('deleter@example.test');
     const target = await register('target@example.test');
-    await grant(reader, 'e2e-delete-reader', ['read_users']);
-    await grant(deleter, 'e2e-deleter', ['delete_users']);
+    const roles = suite.dataSource.getRepository(RoleEntity);
+    await assignRole(
+      reader,
+      await roles.findOneByOrFail({ key: ROLE_KEYS.ADMINISTRATOR }),
+    );
+    await assignRole(
+      deleter,
+      await roles.findOneByOrFail({ key: ROLE_KEYS.SYSTEM_ADMINISTRATOR }),
+    );
     await suite.dataSource.getRepository(UserSessionEntity).clear();
     await request(app.getHttpServer())
       .post(`${ROOT}/${target.id}/delete`)
@@ -707,253 +685,126 @@ describe('user administration authorization and lifecycle', () => {
     });
   });
 
-  it('replays keyed updates without reapplying an older action over a newer one', async () => {
-    const admin = await register('idempotent-admin@example.test');
-    const target = await register('idempotent-target@example.test');
-    const other = await register('idempotent-other@example.test');
-    await grant(admin, 'e2e-idempotent-update', ['update_users']);
-    const auth = await signIn('idempotent-admin@example.test');
+  it('protects System Administrator accounts from removal and self-deletion', async () => {
+    const actor = await register('system-remover@example.test');
+    const target = await register('protected-system@example.test');
+    const role = await suite.dataSource
+      .getRepository(RoleEntity)
+      .findOneByOrFail({
+        key: ROLE_KEYS.SYSTEM_ADMINISTRATOR,
+      });
+    await assignRole(actor, role);
+    await assignRole(target, role);
+
+    const auth = await signIn('system-remover@example.test');
+    await request(app.getHttpServer())
+      .post(ROOT + '/' + target.id + '/delete')
+      .set(auth)
+      .send({
+        expected_version: target.administration_version,
+        reason_code: 'user_request',
+      })
+      .expect(403);
+
+    const agent = request.agent(app.getHttpServer());
+    const csrf = await acquireCsrf(agent);
+    await agent
+      .post('/api/v1/account/delete')
+      .set(auth)
+      .set('x-csrf-token', csrf)
+      .send({ password: 'Valid!Pass1' })
+      .expect(403);
+
+    const users = suite.dataSource.getRepository(UserEntity);
+    for (const user of [actor, target]) {
+      const current = await users.findOneByOrFail({ id: user.id });
+      expect(current.status.key).toBe('active');
+      expect(current.metadata.deleted_at).toBeNull();
+    }
+  });
+
+  it('rejects stale deletion and allows deletion with the current revision', async () => {
+    const first = await register('version-first@example.test');
+    const target = await register('version-target@example.test');
+    await grant(first, 'e2e-version-first', ['read_users', 'delete_users']);
+    const auth = await signIn('version-first@example.test');
+    const { key, image } = await assignAvatar(target);
+    const cleanup = jest.spyOn(storage, 'deleteObject');
+    const detail = await request(app.getHttpServer())
+      .get(`${ROOT}/${target.id}`)
+      .set(auth)
+      .expect(200);
+    const version = detail.body.version as number;
+    expect(version).toBe(target.administration_version);
+    const list = await request(app.getHttpServer())
+      .get(ROOT)
+      .set(auth)
+      .expect(200);
+    expect(list.body.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: target.id, version }),
+      ]),
+    );
+    await request(app.getHttpServer())
+      .post(`${ROOT}/${target.id}/delete`)
+      .set(auth)
+      .send({ reason_code: 'user_request' })
+      .expect(422);
     const disabled = await suite.dataSource
       .getRepository(AccountStatusEntity)
       .findOneByOrFail({ key: 'disabled' });
-    const payload = {
-      expected_version: target.administration_version,
-      status_id: disabled.id,
-      role_ids: [],
-      reason_code: 'policy_enforcement',
-    };
-    const update = (id = target.id, body = payload, key = 'update') =>
-      request(app.getHttpServer())
-        .patch(`${ROOT}/${id}`)
-        .set(auth)
-        .set('Idempotency-Key', key)
-        .send(body);
-    const first = await update().expect(200);
-    expect((await update().expect(200)).body).toEqual(first.body);
-    const newer = {
-      ...payload,
-      expected_version: first.body.version,
-      status_id: target.status.id,
-      reason_code: 'access_review',
-    };
-    await update(target.id, newer, 'new-action').expect(200);
-    expect((await update().expect(200)).body).toEqual(first.body);
-    expect(
-      (
-        await suite.dataSource
-          .getRepository(UserEntity)
-          .findOneByOrFail({ id: target.id })
-      ).status.id,
-    ).toBe(target.status.id);
-    await update(target.id, newer).expect(409);
-    // Same actor/key is independent for a different target route.
-    await update(other.id, {
-      ...payload,
-      expected_version: other.administration_version,
-    }).expect(200);
-    expect(
-      await suite.dataSource.getRepository(AuditEventEntity).count({
-        where: {
-          event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-          resource_id: target.id,
-        },
-      }),
-    ).toBe(2);
-    expect(
-      await suite.dataSource.getRepository(IdempotencyEntity).count(),
-    ).toBe(3);
-  });
+    const committed = await app
+      .get(UserService)
+      .updateUser(target, { status: { id: disabled.id } });
+    expect(committed.administration_version).toBe(version + 1);
+    const audits = suite.dataSource.getRepository(AuditEventEntity);
 
-  it.each([false, true])(
-    'rejects competing administrator edits and stale deletion (keyed=%s)',
-    async (keyed) => {
-      const first = await register('version-first@example.test');
-      const second = await register('version-second@example.test');
-      const target = await register('version-target@example.test');
-      await grant(first, `e2e-version-first-${keyed}`, [
-        'read_users',
-        'update_users',
-        'delete_users',
-      ]);
-      await grant(second, `e2e-version-second-${keyed}`, [
-        'read_users',
-        'update_users',
-        'delete_users',
-      ]);
-      const auth = await signIn('version-first@example.test');
-      const otherAuth = await signIn('version-second@example.test');
-      const { key, image } = await assignAvatar(target);
-      const cleanup = jest.spyOn(storage, 'deleteObject');
-      const detail = await request(app.getHttpServer())
-        .get(`${ROOT}/${target.id}`)
-        .set(auth)
-        .expect(200);
-      const version = detail.body.version as number;
-      expect(version).toBe(target.administration_version);
-      const list = await request(app.getHttpServer())
-        .get(ROOT)
-        .set(auth)
-        .expect(200);
-      expect(list.body.data).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: target.id, version }),
-        ]),
-      );
-      await request(app.getHttpServer())
-        .patch(`${ROOT}/${target.id}`)
-        .set(auth)
-        .send({ reason_code: 'access_review' })
-        .expect(422);
-      await request(app.getHttpServer())
+    // An unrelated write from a stale object must not rewind administration state.
+    await app
+      .get(UserService)
+      .updateUser(target, { metadata: { last_updated_at: new Date() } });
+    const afterActivity = await suite.dataSource
+      .getRepository(UserEntity)
+      .findOneByOrFail({ id: target.id });
+    expect(afterActivity.administration_version).toBe(version + 1);
+    expect(afterActivity.status.id).toBe(committed.status.id);
+    expect(afterActivity.roles!.map((role) => role.id).sort()).toEqual(
+      committed.roles!.map((role) => role.id).sort(),
+    );
+    expect(afterActivity.profile.media.avatar!.id).toBe(image.id);
+
+    const remove = (expected_version: number) =>
+      request(app.getHttpServer())
         .post(`${ROOT}/${target.id}/delete`)
         .set(auth)
-        .send({ reason_code: 'user_request' })
-        .expect(422);
-      const disabled = await suite.dataSource
-        .getRepository(AccountStatusEntity)
-        .findOneByOrFail({ key: 'disabled' });
-      const payloads = [
-        {
-          expected_version: version,
-          role_ids: [],
-          status_id: disabled.id,
-          reason_code: 'policy_enforcement',
-        },
-        {
-          expected_version: version,
-          role_ids: target.roles!.map((role) => role.id),
-          status_id: target.status.id,
-          reason_code: 'access_review',
-        },
-      ];
-      const responses = await Promise.all(
-        [auth, otherAuth].map((headers, index) => {
-          const requestBuilder = request(app.getHttpServer())
-            .patch(`${ROOT}/${target.id}`)
-            .set(headers);
-          if (keyed)
-            requestBuilder.set('Idempotency-Key', `version-edit-${index}`);
-          return requestBuilder.send(payloads[index]);
-        }),
-      );
-      // Include failure bodies in the assertion so unexpected database errors are visible.
-      expect(
-        responses
-          .filter((response) => ![200, 409].includes(response.status))
-          .map((response) => ({
-            status: response.status,
-            body: response.body,
-          })),
-      ).toEqual([]);
-      expect(responses.map((response) => response.status).sort()).toEqual([
-        200, 409,
-      ]);
-      const winner = responses.find((response) => response.status === 200)!;
-      expect(winner.body.version).toBe(version + 1);
-      const audits = suite.dataSource.getRepository(AuditEventEntity);
-      expect(
-        await audits.countBy({
-          event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-          resource_id: target.id,
-        }),
-      ).toBe(1);
-      const committed = await suite.dataSource
-        .getRepository(UserEntity)
-        .findOneByOrFail({ id: target.id });
-      expect(committed.status.key).toBe(winner.body.status.key);
-      expect(committed.roles!.map((role) => role.key).sort()).toEqual(
-        winner.body.roles.map((role: { key: string }) => role.key).sort(),
-      );
-
-      // An unrelated write from a stale object must not rewind administration state.
-      await app
-        .get(UserService)
-        .updateUser(target, { metadata: { last_updated_at: new Date() } });
-      const afterActivity = await suite.dataSource
-        .getRepository(UserEntity)
-        .findOneByOrFail({ id: target.id });
-      expect(afterActivity.administration_version).toBe(version + 1);
-      expect(afterActivity.status.id).toBe(committed.status.id);
-      expect(afterActivity.roles!.map((role) => role.id).sort()).toEqual(
-        committed.roles!.map((role) => role.id).sort(),
-      );
-      expect(afterActivity.profile.media.avatar!.id).toBe(image.id);
-
-      const remove = (expected_version: number) =>
-        request(app.getHttpServer())
-          .post(`${ROOT}/${target.id}/delete`)
-          .set(auth)
-          .set('Idempotency-Key', 'version-delete')
-          .send({ expected_version, reason_code: 'user_request' });
-      await remove(version).expect(409);
-      expect(cleanup).not.toHaveBeenCalled();
-      expect(storage.objects.has(key)).toBe(true);
-      expect(
-        await audits.countBy({
-          event: IdentityAuditEvents.ADMIN_USER_DELETED,
-          resource_id: target.id,
-        }),
-      ).toBe(0);
-      expect(
-        await suite.dataSource
-          .getRepository(IdempotencyEntity)
-          .countBy({ operation: 'identity.administration.user.delete' }),
-      ).toBe(0);
-      await remove(version + 1).expect(204);
-      expect((await remove(version + 1).expect(204)).text).toBe('');
-      await drainStorageCleanup(app);
-      expect(cleanup).toHaveBeenCalledTimes(1);
-      expect(storage.objects.has(key)).toBe(false);
-      expect(
-        await audits.countBy({
-          event: IdentityAuditEvents.ADMIN_USER_DELETED,
-          resource_id: target.id,
-        }),
-      ).toBe(1);
-    },
-    30_000,
-  );
-
-  it('executes concurrent keyed updates only once and checks permissions again on replay', async () => {
-    const admin = await register('concurrent-admin@example.test');
-    const target = await register('concurrent-target@example.test');
-    const role = await grant(admin, 'e2e-idempotent-concurrent', [
-      'update_users',
-    ]);
-    const auth = await signIn('concurrent-admin@example.test');
-    const update = () =>
-      request(app.getHttpServer())
-        .patch(`${ROOT}/${target.id}`)
-        .set(auth)
-        .set('Idempotency-Key', 'concurrent')
-        .send({
-          expected_version: target.administration_version,
-          role_ids: [],
-          reason_code: 'access_review',
-        });
-    const responses = await Promise.all([update(), update()]);
+        .set('Idempotency-Key', 'version-delete')
+        .send({ expected_version, reason_code: 'user_request' });
+    await remove(version).expect(409);
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(storage.objects.has(key)).toBe(true);
     expect(
-      responses.every((response) => [200, 409].includes(response.status)),
-    ).toBe(true);
-    const winner = responses.find((response) => response.status === 200);
-    expect(winner).toBeDefined();
-    expect((await update().expect(200)).body).toEqual(winner!.body);
+      await audits.countBy({
+        event: IdentityAuditEvents.ADMIN_USER_DELETED,
+        resource_id: target.id,
+      }),
+    ).toBe(0);
     expect(
-      await suite.dataSource.getRepository(AuditEventEntity).count({
-        where: {
-          event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-          resource_id: target.id,
-          idempotency_key: 'concurrent',
-        },
+      await suite.dataSource
+        .getRepository(IdempotencyEntity)
+        .countBy({ operation: 'identity.administration.user.delete' }),
+    ).toBe(0);
+    await remove(version + 1).expect(204);
+    expect((await remove(version + 1).expect(204)).text).toBe('');
+    await drainStorageCleanup(app);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(storage.objects.has(key)).toBe(false);
+    expect(
+      await audits.countBy({
+        event: IdentityAuditEvents.ADMIN_USER_DELETED,
+        resource_id: target.id,
       }),
     ).toBe(1);
-    await suite.dataSource
-      .createQueryBuilder()
-      .relation(UserEntity, 'roles')
-      .of(admin.id)
-      .remove(role.id);
-    await update().expect(403);
-  });
+  }, 30_000);
 
   async function assignAvatar(target: UserEntity) {
     const key = `avatars/${target.id}.png`;
@@ -1253,253 +1104,6 @@ describe('user administration authorization and lifecycle', () => {
     expect(relation.isEager).toBe(false);
     expect(relation.isCascadeRemove).toBe(false);
     expect(relation.onDelete).toBe('SET NULL');
-  });
-
-  it('commits an administrative write and its success audit together', async () => {
-    const updater = await register('audit-commit-admin@example.test');
-    const target = await register('audit-commit-target@example.test');
-    await grant(updater, 'e2e-audit-commit', [
-      'update_users',
-      'read_audit_detail',
-    ]);
-    await suite.dataSource.getRepository(UserSessionEntity).clear();
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
-
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('audit-commit-admin@example.test'))
-      .send({
-        expected_version: target.administration_version,
-        status_id: disabled.id,
-        reason_code: 'policy_enforcement',
-      })
-      .expect(200);
-
-    const event = await suite.dataSource
-      .getRepository(AuditEventEntity)
-      .findOneByOrFail({
-        event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-        resource_id: target.id,
-      });
-    expect(event.before).not.toEqual(event.after);
-    expect(event.metadata).toEqual({ reason_code: 'policy_enforcement' });
-
-    const detail = await request(app.getHttpServer())
-      .get(`/api/v1/administration/audits/${event.id}`)
-      .set(await signIn('audit-commit-admin@example.test'))
-      .expect(200);
-    expect(detail.body).toMatchObject({
-      reasonCode: 'policy_enforcement',
-      before: {
-        status: { id: target.status.id },
-      },
-      after: {
-        status: { id: disabled.id },
-      },
-    });
-    expect(detail.body.metadata).toEqual({
-      reason_code: 'policy_enforcement',
-    });
-    expect(JSON.stringify(detail.body)).not.toMatch(/password|authorization/);
-  });
-
-  it('rolls back the domain write without recording a success event', async () => {
-    const updater = await register('audit-rollback-admin@example.test');
-    const target = await register('audit-rollback-target@example.test');
-    await grant(updater, 'e2e-audit-rollback', ['update_users']);
-    await suite.dataSource.getRepository(UserSessionEntity).clear();
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
-    const originalStatus = target.status.id;
-    const userAdministration = app.get(UserAdministrationService);
-    const implementation =
-      userAdministration.updateAdministration.bind(userAdministration);
-    const mutation = jest
-      .spyOn(userAdministration, 'updateAdministration')
-      .mockImplementation(async (...args) => {
-        await implementation(...args);
-        throw new Error('failure after domain write');
-      });
-
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('audit-rollback-admin@example.test'))
-      .set('Idempotency-Key', 'failed-domain-update')
-      .send({
-        expected_version: target.administration_version,
-        status_id: disabled.id,
-        reason_code: 'policy_enforcement',
-      })
-      .expect(500);
-    mutation.mockRestore();
-
-    const stored = await suite.dataSource
-      .getRepository(UserEntity)
-      .findOneByOrFail({ id: target.id });
-    expect(stored.status.id).toBe(originalStatus);
-    expect(stored.administration_version).toBe(target.administration_version);
-    expect(
-      await suite.dataSource.getRepository(IdempotencyEntity).count(),
-    ).toBe(0);
-    expect(
-      await suite.dataSource.getRepository(AuditEventEntity).existsBy({
-        event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-        resource_id: target.id,
-      }),
-    ).toBe(false);
-  });
-
-  it('rolls back a security-sensitive mutation when its success audit insert fails', async () => {
-    const updater = await register('audit-failure-admin@example.test');
-    const target = await register('audit-failure-target@example.test');
-    await grant(updater, 'e2e-audit-failure', ['update_users']);
-    await suite.dataSource.getRepository(UserSessionEntity).clear();
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
-    const originalStatus = target.status.id;
-    const audit = app.get(AuditService);
-    const implementation = audit.record.bind(audit);
-    const insertion = jest
-      .spyOn(audit, 'record')
-      .mockImplementation((input, manager) => {
-        if (manager)
-          return Promise.reject(new Error('simulated audit insert failure'));
-        return implementation(input, manager);
-      });
-
-    await request(app.getHttpServer())
-      .patch(`${ROOT}/${target.id}`)
-      .set(await signIn('audit-failure-admin@example.test'))
-      .set('Idempotency-Key', 'failed-audit-update')
-      .send({
-        expected_version: target.administration_version,
-        status_id: disabled.id,
-        reason_code: 'policy_enforcement',
-      })
-      .expect(500);
-    insertion.mockRestore();
-
-    const stored = await suite.dataSource
-      .getRepository(UserEntity)
-      .findOneByOrFail({ id: target.id });
-    expect(stored.status.id).toBe(originalStatus);
-    expect(stored.administration_version).toBe(target.administration_version);
-    expect(
-      await suite.dataSource.getRepository(IdempotencyEntity).count(),
-    ).toBe(0);
-    expect(
-      await suite.dataSource.getRepository(AuditEventEntity).existsBy({
-        event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-        resource_id: target.id,
-      }),
-    ).toBe(false);
-  });
-
-  it('allows retry of a keyed update after audit rollback', async () => {
-    const admin = await register('update-safe-retry-admin@example.test');
-    const target = await register('update-safe-retry-target@example.test');
-    await grant(admin, 'e2e-update-safe-retry', ['update_users']);
-    const auth = await signIn('update-safe-retry-admin@example.test');
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
-    const update = () =>
-      request(app.getHttpServer())
-        .patch(`${ROOT}/${target.id}`)
-        .set(auth)
-        .set('Idempotency-Key', 'safe-retry')
-        .send({
-          expected_version: target.administration_version,
-          status_id: disabled.id,
-          reason_code: 'policy_enforcement',
-        });
-    jest
-      .spyOn(app.get(AuditService), 'record')
-      .mockRejectedValueOnce(new Error('failed audit'));
-    await update().expect(500);
-    expect(
-      (
-        await suite.dataSource
-          .getRepository(UserEntity)
-          .findOneByOrFail({ id: target.id })
-      ).status.id,
-    ).toBe(target.status.id);
-    expect(
-      await suite.dataSource.getRepository(IdempotencyEntity).count(),
-    ).toBe(0);
-    const retried = await update().expect(200);
-    expect((await update().expect(200)).body).toEqual(retried.body);
-    expect(
-      await suite.dataSource.getRepository(AuditEventEntity).count({
-        where: {
-          event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-          resource_id: target.id,
-        },
-      }),
-    ).toBe(1);
-  });
-
-  it('correlates distinct administration actions without treating request IDs as idempotency keys', async () => {
-    const target = await register('audit-retry-target@example.test');
-    const disabled = await suite.dataSource
-      .getRepository(AccountStatusEntity)
-      .findOneByOrFail({ key: 'disabled' });
-    const service = app.get(UserAdminService);
-    const transactions = app.get(RequestTransactionService);
-    const context = app.get(RequestContext);
-    const invoke = async () => {
-      const currentVersion = (
-        await suite.dataSource
-          .getRepository(UserEntity)
-          .findOneByOrFail({ id: target.id })
-      ).administration_version;
-      return context.run(
-        {
-          requestId: 'retry-operation',
-          actorType: AuditActorType.ADMIN,
-          source: AuditSource.SERVICE,
-        },
-        () =>
-          transactions.run(() =>
-            service.updateUser(target.id, {
-              expected_version: currentVersion,
-              status_id: disabled.id,
-              reason_code: 'policy_enforcement',
-            }),
-          ),
-      );
-    };
-    await invoke();
-    await invoke();
-
-    const events = await suite.dataSource
-      .getRepository(AuditEventEntity)
-      .findBy({
-        event: IdentityAuditEvents.ADMIN_USER_UPDATED,
-        request_id: 'retry-operation',
-        resource_id: target.id,
-      });
-    expect(events).toHaveLength(2);
-    expect(events.every((event) => Boolean(event.operation_id))).toBe(true);
-    expect(new Set(events.map((event) => event.operation_id)).size).toBe(2);
-    expect(events.map((event) => event.before?.version).sort()).toEqual([
-      target.administration_version,
-      target.administration_version + 1,
-    ]);
-    expect(events.map((event) => event.after?.version).sort()).toEqual([
-      target.administration_version + 1,
-      target.administration_version + 2,
-    ]);
-    const stored = await suite.dataSource
-      .getRepository(UserEntity)
-      .findOneByOrFail({ id: target.id });
-    expect(stored.administration_version).toBe(
-      target.administration_version + 2,
-    );
   });
 
   it('requires the dedicated permission and returns only activity for the route subject', async () => {

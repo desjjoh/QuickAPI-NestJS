@@ -170,13 +170,6 @@ export class RefreshService {
     );
   }
 
-  public countActiveSessions(
-    asOf: Date,
-    manager: EntityManager = applicationManager(this.sessionRepo.manager),
-  ) {
-    return this.sessionRepo.countActive(manager, refreshWindowStart(asOf));
-  }
-
   public async revokeSessionById(
     userId: string,
     sessionId: string,

@@ -112,19 +112,11 @@ export class AuditQueryService {
     return entity ? new AuditEvent(entity) : null;
   }
 
-  public countUserInitiated(
-    from: Date,
-    to: Date,
-    manager: EntityManager = applicationManager(this.repository.manager),
-  ): Promise<number> {
-    return this.repository.countUserInitiated(manager, from, to);
-  }
-
   public rollingTotals(
     lastYearStart: Date,
     last30Start: Date,
     last7Start: Date,
-    asOf: Date,
+    currentInterval: Date,
     manager: EntityManager = applicationManager(this.repository.manager),
   ) {
     return this.repository.rollingTotals(
@@ -132,7 +124,7 @@ export class AuditQueryService {
       lastYearStart,
       last30Start,
       last7Start,
-      asOf,
+      currentInterval,
     );
   }
 

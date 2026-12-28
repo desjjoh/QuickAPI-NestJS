@@ -1,37 +1,37 @@
 import { parseArgs } from 'node:util';
 import { logger } from '@/config/logger.config';
 import {
-  AuditDailyTotalsBackfillError,
-  backfillAuditDailyTotals,
-} from './audit-daily-totals-backfill';
+  AuditIntervalTotalsBackfillError,
+  backfillAuditIntervalTotals,
+} from './audit-interval-totals-backfill';
 import dataSource from './typeorm.datasource';
 
 async function run() {
   const { values } = parseArgs({
-    options: { 'source-time-zone': { type: 'string' } },
+    options: { from: { type: 'string' }, until: { type: 'string' } },
   });
-  const timeZone = values['source-time-zone']?.trim();
+  const { from, until } = values;
 
-  if (!timeZone) {
-    throw new AuditDailyTotalsBackfillError(
-      'Pass --source-time-zone with the historical audit timestamp time zone.',
+  if (!from || !until) {
+    throw new AuditIntervalTotalsBackfillError(
+      'Pass --from and --until (exclusive) as UTC dates in YYYY-MM-DD format.',
     );
   }
 
   await dataSource.initialize();
 
   try {
-    return await backfillAuditDailyTotals(dataSource, timeZone);
+    return await backfillAuditIntervalTotals(dataSource, from, until);
   } finally {
     await dataSource.destroy();
   }
 }
 
 void run().then(
-  ({ days, events }) =>
+  ({ intervals, events }) =>
     logger.info(
-      { days, events },
-      `Audit daily totals backfilled and verified. Days: ${days}. Events: ${events}.`,
+      { intervals, events },
+      `Audit interval totals backfilled and verified. Intervals: ${intervals}. Events: ${events}.`,
     ),
   (error: unknown) => {
     const code =
@@ -39,7 +39,7 @@ void run().then(
         ? String(error.code)
         : undefined;
     const detail =
-      error instanceof AuditDailyTotalsBackfillError
+      error instanceof AuditIntervalTotalsBackfillError
         ? error.message
         : undefined;
 
@@ -50,8 +50,8 @@ void run().then(
         errorType: error instanceof Error ? error.name : 'UnknownError',
       },
       detail
-        ? `Audit daily totals backfill failed. ${detail}`
-        : 'Audit daily totals backfill failed.',
+        ? `Audit interval totals backfill failed. ${detail}`
+        : 'Audit interval totals backfill failed.',
     );
     process.exitCode = 1;
   },

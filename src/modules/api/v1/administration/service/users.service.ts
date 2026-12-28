@@ -18,10 +18,8 @@ import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { UserPaginationOptions } from '@/modules/domain/identity/models/user.model';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { UserService } from '@/modules/domain/identity/services/user.service';
-import { UserAdministrationService } from '@/modules/domain/identity/services/user-administration.service';
 import { UserLifecycleService } from '@/modules/domain/identity/services/user-lifecycle.service';
 
-import { UpdateUserAdministrationDto } from '../models/update-user.model';
 import {
   UserAdministrationSummaryDto,
   UserAdministrationSummaryPageDto,
@@ -35,7 +33,6 @@ import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-
 export class UserAdminService {
   public constructor(
     private readonly userSvc: UserService,
-    private readonly userAdministration: UserAdministrationService,
     private readonly lifecycle: UserLifecycleService,
     private readonly audit: AuditService,
     private readonly context: RequestContext,
@@ -71,7 +68,6 @@ export class UserAdminService {
 
     await this.audit.record(
       this.successInput(
-        IdentityAuditEvents.ADMIN_USER_DELETED,
         id,
         beforeSnapshot,
         this.auditSnapshot(after),
@@ -79,35 +75,6 @@ export class UserAdminService {
       ),
       manager,
     );
-  }
-
-  public async updateUser(
-    id: string,
-    dto: UpdateUserAdministrationDto,
-  ): Promise<UserAdministrationDto> {
-    const { manager } = requireApplicationTransaction();
-    const before = await this.lockUser(manager, id);
-
-    assertUserAdministrationVersion(before, dto.expected_version);
-    const beforeSnapshot = this.auditSnapshot(before);
-    const after = await this.userAdministration.updateAdministration(
-      before,
-      dto,
-      manager,
-    );
-
-    await this.audit.record(
-      this.successInput(
-        IdentityAuditEvents.ADMIN_USER_UPDATED,
-        id,
-        beforeSnapshot,
-        this.auditSnapshot(after),
-        dto.reason_code,
-      ),
-      manager,
-    );
-
-    return new UserAdministrationDto(after);
   }
 
   /** The pessimistic read makes the captured before value part of the mutation transaction. */
@@ -119,7 +86,6 @@ export class UserAdminService {
   }
 
   private successInput(
-    event: IdentityAuditEvents,
     id: string,
     before: unknown,
     after: unknown,
@@ -129,7 +95,7 @@ export class UserAdminService {
 
     return {
       domain: AuditEventDomain.IDENTITY,
-      event,
+      event: IdentityAuditEvents.ADMIN_USER_DELETED,
       actorType: AuditActorType.ADMIN,
       actorId,
       subjectType: AuditSubjectType.USER,
@@ -142,7 +108,7 @@ export class UserAdminService {
       },
       before,
       after,
-      includeSnapshotContext: event === IdentityAuditEvents.ADMIN_USER_DELETED,
+      includeSnapshotContext: true,
     };
   }
 

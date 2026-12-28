@@ -60,24 +60,38 @@ The MySQL implementation uses non-waiting connection-scoped advisory locks acros
 
 Profile response snapshots include personal information (email, date of birth, contacts, and display/session metadata) already present in `UserDto`. They do not contain password hashes or access/refresh tokens. The store persists a request fingerprint, not the request payload or uploaded bytes, and hashes the raw client key into the scope identifier. Restrict table/backup access as for identity data, encrypt database storage and backups operationally, and include snapshots in retention/erasure procedures. Expiry is not immediate account-erasure cleanup. Never opt credential/token responses into this full-response store without a separate security and replay policy.
 
-Administrator user mutations also accept `Idempotency-Key`: `PATCH /api/v1/administration/users/:id` replays the original `200` user representation, and `POST /api/v1/administration/users/:id/delete` replays bodyless `204` after the target has been deleted. The key includes the administrator and target route; a changed reason/status/role payload conflicts. Update/deletion, the success audit, and the replay record commit together; avatar storage deletion is scheduled transactionally and executed asynchronously after commit. Current authentication and endpoint permissions are checked on every retry. If the administrator deletes their own account or loses the required permission, replay does not bypass that loss of access.
+Administrator deletion accepts `Idempotency-Key`. `POST /api/v1/administration/users/:id/delete` replays bodyless `204` after the target has been deleted. The key includes the administrator and target route. A changed payload conflicts. Deletion, the success audit, and the replay record commit together. Avatar storage deletion is scheduled transactionally and executed asynchronously after commit. Current authentication and permissions are checked on every retry. If the administrator deletes their own account or loses the required permission, replay does not bypass that loss of access.
 
-`GET /api/v1/administration/users` returns summaries in the `{ data, meta }` envelope. Each row contains `id`, `createdAt`, `version`, `identity.email`, `profile.name.first`, `profile.name.last`, and `profile.media.avatar` with only `url` or `null`. Each role and the account status contain only `key` and `label`. User detail and successful update responses return the full administration user representation.
+`GET /api/v1/administration/users` returns summaries in the `{ data, meta }` envelope. Each row contains `id`, `createdAt`, `version`, `identity.email`, `profile.name.first`, `profile.name.last`, and `profile.media.avatar` with only `url` or `null`. Each role and the account status contain only `key` and `label`. User detail returns the full administration user representation.
 
-Administration user list/detail/update responses include `version`, backed by `users.administration_version`. `PATCH /api/v1/administration/users/:id` and `POST /api/v1/administration/users/:id/delete` require a numeric `expected_version` and a controlled `reason_code`. Missing/invalid revisions fail validation with `422`; stale revisions return `409` before mutation, audit or storage cleanup. Reload and reconcile the user before sending a new action. Successful updates advance the revision exactly once, including accepted no-op actions, and revision changes roll back with failed mutations/audits. Delete compares the current revision under the existing row lock before cleanup. The revision tracks status/role administration, including other application status/role writes through the shared user service; profile edits and sign-in activity do not advance it. Ordinary account/authentication responses remain unchanged. Shared user writes cannot restore an old revision or save unrelated stale root status/role fields.
+Administration user list and detail responses include `version`, backed by `users.administration_version`. `POST /api/v1/administration/users/:id/delete` requires a numeric `expected_version` and a controlled `reason_code`. Missing or invalid revisions fail validation with `422`. Stale revisions return `409` before mutation, audit, or storage cleanup. Deletion compares the current revision under a row lock. The revision tracks status and role writes through the shared user service. Profile edits and sign-in activity do not advance it. Ordinary account and authentication responses remain unchanged.
 
-The baseline initializes administration revisions at 1. Apply all pending migrations before deploying. An identical completed keyed retry still replays the historical response (including its historical version) without checking that old revision against current state. Changed payloads, including a changed expected_version under a completed key, conflict. A failed stale action leaves no replay claim, so a corrected request can retry; current authentication and permissions still apply. Idempotency keys/request IDs are not substitutes for version checks. Administrator replay snapshots retain personal information under the retention/access policy above. Deployment rollback must coordinate client contracts and older writer processes: old versions that do not maintain administration revisions cannot safely coexist with the new concurrency contract.
+The baseline initializes administration revisions at 1. Apply all pending migrations before deploying. An identical completed keyed deletion retry replays the original bodyless 204 response. Changed payloads, including a changed expected_version under a completed key, conflict. A failed stale action leaves no replay claim, so a corrected request can retry; current authentication and permissions still apply. Idempotency keys/request IDs are not substitutes for version checks. Deployment rollback must coordinate client contracts and older writer processes: old versions that do not maintain administration revisions cannot safely coexist with the new concurrency contract.
 
-## User Management summary
+## Audit metrics
 
-`GET /api/v1/administration/metrics/users` requires `read_users` and returns four groups of counts.
+`GET /api/v1/administration/metrics/audits` requires `search_audit`. Both
+calendar and summary counts come from 15-minute UTC intervals.
 
-- `users.total` counts non-deleted accounts, matching the directory. `users.netLast30Days` and `users.netPrior30Days` each count account creations minus deletions in their respective windows. A deleted account contributes to creations at its original creation time and to deletions at its recorded deletion time.
-- `sessions.active` uses the same rule as the account session list: active sessions with a stored refresh credential and an update time within the configured refresh cookie lifetime. `sessions.usersWithActiveSessions` counts distinct users in that set.
-- `activity.last30Days` and `activity.prior30Days` count user-initiated audit events in the same two windows.
-- `mfa.eligibleUsers` counts accounts with active status. `mfa.enabledUsers` counts MFA-enabled accounts within that population.
+- `startDate` and `endDate` include the local anniversary date through the
+  full current date in the administrator's saved profile time zone. `counts`
+  maps local dates to event counts and omits empty days.
+- `totals.last7Days` and `totals.last30Days` use 168 and 720 hours.
+  `totals.lastYear` uses the UTC anniversary, clamping February 29 to February 28.
+  Each window includes the entire interval containing its start and the live
+  interval. At 14:37 UTC, a cutoff at 14:37 includes events from 14:30 UTC.
+  Calendar days and rolling windows can therefore have different totals.
 
-Each window spans exactly 30 days (720 hours). The recent window ends at the snapshot time and the prior window ends where the recent window starts. Each includes its start and excludes its end. The portal subtracts the prior count from the recent count for the user and activity comparisons and computes MFA adoption as a percentage.
+## Account management summary
+
+`GET /api/v1/administration/metrics/users` requires `read_users` and returns the account total, monthly account population, and MFA counts.
+
+- `users.total` counts non-deleted accounts, matching the directory.
+- `users.population` contains 12 `{ month, total }` entries from oldest to newest. Month keys use `YYYY-MM` in UTC. Completed months count accounts that existed immediately before the next month began. Months before any accounts existed return zero, and the current month uses `users.total`.
+- `mfa.eligibleUsers` counts accounts with active status.
+- `mfa.enabledUsers` counts MFA-enabled accounts within that population.
+
+The portal divides the enabled count by the eligible count to display MFA adoption. When there are no eligible accounts, the percentage is unavailable.
 
 ## Authentication and request policy
 

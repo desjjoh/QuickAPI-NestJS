@@ -6,8 +6,9 @@ import {
   AuditEventDomain,
   AuditSource,
 } from '@/config/audit-events.config';
-import { AuditDailyTotalEntity } from '@/modules/domain/audit/entities/audit-daily-total.entity';
+import { AuditIntervalTotalEntity } from '@/modules/domain/audit/entities/audit-interval-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
+import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { IdempotencyService } from '@/modules/system/idempotency/services/idempotency.service';
 import {
@@ -16,7 +17,7 @@ import {
   type TestSuite,
 } from '../../helpers/test-app';
 
-describe('audit daily totals', () => {
+describe('audit interval totals', () => {
   let suite: TestSuite;
   let audit: AuditService;
 
@@ -42,13 +43,76 @@ describe('audit daily totals', () => {
     });
   }
 
-  function dailyTotals() {
-    return suite.dataSource.getRepository(AuditDailyTotalEntity);
+  function intervalTotals() {
+    return suite.dataSource.getRepository(AuditIntervalTotalEntity);
   }
 
   function eventCount() {
     return suite.dataSource.getRepository(AuditEventEntity).count();
   }
+
+  it.each([
+    ['Asia/Kathmandu', '2026-03-08T18:15:00Z'],
+    ['Asia/Kolkata', '2026-03-08T18:30:00Z'],
+    ['America/Toronto', '2026-03-09T04:00:00Z'],
+    ['UTC', '2026-03-09T00:00:00Z'],
+  ])(
+    'splits adjacent intervals at midnight in %s without raw events',
+    async (zone, midnight) => {
+      const start = new Date(midnight);
+      const totals = intervalTotals();
+      await totals.insert(
+        totals.create([
+          {
+            interval_start: new Date(start.getTime() - 900_000),
+            event_count: 3,
+          },
+          { interval_start: start, event_count: 5 },
+        ]),
+      );
+      expect(await eventCount()).toBe(0);
+      const metrics = suite.app.get(AdministrationMetricsService);
+      expect(await metrics.readAudits(zone, start)).toEqual({
+        startDate: '2025-03-09',
+        endDate: '2026-03-09',
+        counts: { '2026-03-08': 3, '2026-03-09': 5 },
+        totals: { last7Days: 8, last30Days: 8, lastYear: 8 },
+      });
+    },
+  );
+
+  it('includes the cutoff and live intervals but excludes the following interval from rolling totals', async () => {
+    const totals = intervalTotals();
+    const starts = [
+      '2025-12-01T14:15:00Z',
+      '2025-12-01T14:30:00Z',
+      '2026-11-01T14:15:00Z',
+      '2026-11-01T14:30:00Z',
+      '2026-11-24T14:15:00Z',
+      '2026-11-24T14:30:00Z',
+      '2026-12-01T14:30:00Z',
+      '2026-12-01T14:45:00Z',
+    ];
+    await totals.insert(
+      totals.create(
+        starts.map((time) => ({
+          interval_start: new Date(time),
+          event_count: 2,
+        })),
+      ),
+    );
+    const metrics = suite.app.get(AdministrationMetricsService);
+    const result = await metrics.readAudits(
+      'UTC',
+      new Date('2026-12-01T14:37:00Z'),
+    );
+    expect(result.totals).toEqual({
+      lastYear: 12,
+      last30Days: 8,
+      last7Days: 4,
+    });
+    expect(result.counts['2026-12-01']).toBe(4);
+  });
 
   it('round-trips UTC timestamps and keeps SQL-generated creation time in UTC', async () => {
     const occurredAt = '2026-12-01T00:00:00.123Z';
@@ -76,27 +140,36 @@ describe('audit daily totals', () => {
       saved.createdAt.getTime();
     expect(age).toBeGreaterThanOrEqual(0);
     expect(age).toBeLessThan(30_000);
-    expect(await dailyTotals().find()).toEqual([
-      expect.objectContaining({ occurred_on: '2026-12-01', event_count: 1 }),
+    expect(await intervalTotals().find()).toEqual([
+      expect.objectContaining({
+        interval_start: new Date('2026-12-01T00:00:00Z'),
+        event_count: 1,
+      }),
     ]);
   });
 
-  it('counts concurrent writes and buckets backdated events by UTC occurrence day', async () => {
+  it('counts concurrent writes and buckets backdated events by UTC occurrence interval', async () => {
     await Promise.all(
       Array.from({ length: 12 }, () => record('2026-12-01T00:00:00.000Z')),
     );
     await record('2026-11-30T23:59:59.999Z');
 
     expect(await eventCount()).toBe(13);
-    expect(await dailyTotals().find({ order: { occurred_on: 'ASC' } })).toEqual(
-      [
-        expect.objectContaining({ occurred_on: '2026-11-30', event_count: 1 }),
-        expect.objectContaining({ occurred_on: '2026-12-01', event_count: 12 }),
-      ],
-    );
+    expect(
+      await intervalTotals().find({ order: { interval_start: 'ASC' } }),
+    ).toEqual([
+      expect.objectContaining({
+        interval_start: new Date('2026-11-30T23:45:00Z'),
+        event_count: 1,
+      }),
+      expect.objectContaining({
+        interval_start: new Date('2026-12-01T00:00:00Z'),
+        event_count: 12,
+      }),
+    ]);
   });
 
-  it('rolls back both new daily rows and increments in the caller transaction', async () => {
+  it('rolls back both new interval rows and increments in the caller transaction', async () => {
     await record('2026-12-01T00:00:00.000Z');
 
     await expect(
@@ -105,24 +178,27 @@ describe('audit daily totals', () => {
         await record('2026-11-30T23:59:59.999Z');
 
         expect(await manager.count(AuditEventEntity)).toBe(3);
-        expect(await manager.count(AuditDailyTotalEntity)).toBe(2);
+        expect(await manager.count(AuditIntervalTotalEntity)).toBe(2);
         throw new Error('rollback audit writes');
       }),
     ).rejects.toThrow('rollback audit writes');
 
     expect(await eventCount()).toBe(1);
-    expect(await dailyTotals().find()).toEqual([
-      expect.objectContaining({ occurred_on: '2026-12-01', event_count: 1 }),
+    expect(await intervalTotals().find()).toEqual([
+      expect.objectContaining({
+        interval_start: new Date('2026-12-01T00:00:00Z'),
+        event_count: 1,
+      }),
     ]);
   });
 
-  it('rolls back a standalone audit insert if the daily increment fails', async () => {
-    const day = '2026-12-01';
-    const totals = dailyTotals();
+  it('rolls back a standalone audit insert if the interval increment fails', async () => {
+    const start = new Date('2026-12-01T00:00:00Z');
+    const totals = intervalTotals();
     const fullCount = 4_294_967_295;
 
     await totals.insert(
-      totals.create({ occurred_on: day, event_count: fullCount }),
+      totals.create({ interval_start: start, event_count: fullCount }),
     );
 
     await expect(record('2026-12-01T00:00:00.000Z')).rejects.toBeInstanceOf(
@@ -131,7 +207,10 @@ describe('audit daily totals', () => {
 
     expect(await eventCount()).toBe(0);
     expect(await totals.find()).toEqual([
-      expect.objectContaining({ occurred_on: day, event_count: fullCount }),
+      expect.objectContaining({
+        interval_start: start,
+        event_count: fullCount,
+      }),
     ]);
   });
 
@@ -152,8 +231,11 @@ describe('audit daily totals', () => {
 
     expect(work).toHaveBeenCalledTimes(1);
     expect(await eventCount()).toBe(1);
-    expect(await dailyTotals().find()).toEqual([
-      expect.objectContaining({ occurred_on: '2026-12-01', event_count: 1 }),
+    expect(await intervalTotals().find()).toEqual([
+      expect.objectContaining({
+        interval_start: new Date('2026-12-01T00:00:00Z'),
+        event_count: 1,
+      }),
     ]);
   });
 });

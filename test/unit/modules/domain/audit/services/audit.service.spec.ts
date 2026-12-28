@@ -99,7 +99,10 @@ describe(AuditService.name, () => {
   );
 
   it('records an explicitly supplied activity after redacting metadata', async () => {
-    const result = await service.record(activity);
+    const result = await service.record({
+      ...activity,
+      occurredAt: new Date('2026-12-24T14:37:29.123Z'),
+    });
 
     expect(repository.create).toHaveBeenCalledWith(
       AuditEventEntity,
@@ -121,7 +124,7 @@ describe(AuditService.name, () => {
     expect(repository.transaction).toHaveBeenCalledTimes(1);
     expect(repository.query).toHaveBeenCalledWith(
       expect.stringContaining('ON DUPLICATE KEY UPDATE'),
-      [expect.any(String), result?.occurred_at.toISOString().slice(0, 10)],
+      [expect.any(String), new Date('2026-12-24T14:30:00Z')],
     );
   });
 
