@@ -145,15 +145,15 @@ optional for the GeoLite download endpoint.
   when its data effects are understood; otherwise restore the backup during a
   maintenance window or deploy a forward-fix migration. A failed migration blocks rollout. Configure the hosting platform’s rollout policy to react to failed `/ready` probes; this repository does not implement deployment rollback automation. Do not delete or automatically roll back persistent volumes with the application.
 
-### Audit interval totals cutover
+### Audit interval totals maintenance
 
-1. Apply the additive migration that creates `audit_interval_totals`. Keep
-   `audit_daily_totals` intact for the cutover. Daily counts cannot reconstruct
-   quarter-hour intervals.
-2. Pause and drain all audit writers. Confirm that `activity_audits.occurred_at`
+The baseline creates `audit_interval_totals` directly. Fresh installations
+need no backfill. To repair counters from complete audit history:
+
+1. Pause and drain all audit writers. Confirm that `activity_audits.occurred_at`
    contains UTC timestamps and that the selected days have complete history.
    Resolve any legacy local timestamps separately before backfilling.
-3. Run the backfill from the new code. Use the earliest complete UTC date and
+2. Run the backfill. Use the earliest complete UTC date and
    the day after the last event as the exclusive upper bound. For example,
    to rebuild December 2026 run
 
@@ -166,13 +166,9 @@ optional for the GeoLite download endpoint.
    Never select days with archived or partially retained source events.
    Earlier successful days remain committed on failure. Fix the cause and
    rerun the range while writers remain paused.
-4. Compare the reported event count with the source count for the same range.
+3. Compare the reported event count with the source count for the same range.
    Check that MySQL resolves the profile time zones used by administrators.
-   Deploy all updated readers and writers together, check the calendar and
-   rolling metrics, then resume writes.
-5. Retire the old daily table in a subsequent migration after verification
-   and the rollback window. New writers no longer update it. Before reverting
-   to old readers, pause writes and rebuild daily totals for the affected days.
+   Check the calendar and rolling metrics, then resume writes.
 
 ## Observability and operations
 

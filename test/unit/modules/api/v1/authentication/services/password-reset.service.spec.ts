@@ -2,7 +2,6 @@ jest.mock('nanoid', () => ({ customAlphabet: () => () => 'test-id' }));
 
 import { createHash } from 'crypto';
 import { userFixture } from '@/../test/helpers/identity.fixtures';
-import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 
 import { AccountTokenType } from '@/config/token.config';
@@ -35,9 +34,8 @@ describe('PasswordResetService', () => {
     hashPassword: jest.fn(),
     recordPasswordChanged: jest.fn(),
   };
-  const auditSvc = {
-    record: jest.fn().mockResolvedValue({}),
-  };
+  const record = jest.fn().mockResolvedValue({});
+  const auditSvc = { capture: jest.fn(() => ({ record })), record };
   let service: PasswordResetService;
 
   beforeEach(() => {
@@ -148,7 +146,8 @@ describe('PasswordResetService', () => {
     expect(credentials.recordPasswordChanged).toHaveBeenCalledWith(user);
     expect(refreshSvc.revokeAllSessions).toHaveBeenCalledWith('u1');
     expect(emailSvc.sendEmail).toHaveBeenCalled();
-    expect(auditSvc.record).toHaveBeenCalledWith({
+    expect(auditSvc.capture).toHaveBeenCalledWith(user);
+    expect(auditSvc.record).toHaveBeenCalledWith(user, {
       event: 'identity.password_reset.completed',
       domain: 'identity',
       actorType: 'anonymous',
@@ -159,8 +158,6 @@ describe('PasswordResetService', () => {
       resourceId: 'u1',
       source: 'http',
       metadata: {},
-      before: identityUserSnapshot(user),
-      after: identityUserSnapshot(user),
       meaningfulWithoutChanges: true,
     });
   });

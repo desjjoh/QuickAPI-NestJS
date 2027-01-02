@@ -90,14 +90,12 @@ describe('AuditQueryService', () => {
     repository.findActorUsers.mockResolvedValue([
       {
         id: 'actor-1',
-        email: 'internal@users.invalid',
-        first: 'Pat',
-        last: 'Person',
-        preferred: null,
-        status_key: 'deleted',
-        status_label: 'Deleted',
-        avatar_id: null,
-        avatar_key: null,
+        identity: { email: 'internal@users.invalid' },
+        profile: {
+          name: { first: 'Pat', last: 'Person', preferred: null },
+          media: { avatar: null },
+        },
+        status: { key: 'deleted', label: 'Deleted' },
       },
     ]);
     const result = await service.query({}, manager as never, {

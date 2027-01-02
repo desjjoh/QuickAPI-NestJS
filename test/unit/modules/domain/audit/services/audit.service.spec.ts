@@ -1,3 +1,7 @@
+import { AuditDiffService } from '@/modules/domain/audit/services/audit-diff.service';
+import dataSource from '@/database/typeorm.datasource';
+import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
+import { DataSource } from 'typeorm';
 import { repositoryFixture } from '@/../test/helpers/repository.fixture';
 import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import {
@@ -16,7 +20,22 @@ import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.en
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { AuditRedactionService } from '@/modules/domain/audit/services/audit-redaction.service';
 
+class MetadataSource extends DataSource {
+  public prepare() {
+    return this.buildMetadatas();
+  }
+}
 describe(AuditService.name, () => {
+  const source = new MetadataSource({ ...dataSource.options, migrations: [] });
+  beforeAll(async () => {
+    await source.prepare();
+  });
+  const user = (values: object = {}) =>
+    Object.assign(new UserEntity(), { id: 'user-1' }, values);
+  const resource = {
+    resourceType: AuditResourceType.IDENTITY_USER,
+    resourceId: 'user-1',
+  };
   let repository: {
     create: jest.Mock;
     insert: jest.Mock;
@@ -61,6 +80,7 @@ describe(AuditService.name, () => {
       ) as never,
       redaction,
       context,
+      new AuditDiffService(source),
     );
   });
 
@@ -169,49 +189,44 @@ describe(AuditService.name, () => {
     });
   });
 
-  it('retains redacted snapshot context for tombstones while diffing only changed fields', async () => {
-    const before = {
-      id: 'user-1',
-      profile: { name: { first: 'Pat', last: 'Person' } },
+  it('retains full snapshot context and only diffs changed fields on soft deletion', async () => {
+    const profile = { id: 'p', name: { first: 'Pat', last: 'Person' } };
+    const original = user({
+      profile,
+      status: { id: 'active' },
       identity: { email: 'original@example.test', password: 'private-hash' },
-      status: { key: 'active' },
-      metadata: { deleted_at: null },
-    };
-    const after = {
-      ...before,
-      identity: { email: 'deleted-random@users.invalid', password: null },
-      status: { key: 'deleted' },
-      metadata: { deleted_at: '2026-10-11T12:00:00.123Z' },
-    };
-    const result = await service.record({
+    });
+    const tombstone = user({
+      profile,
+      status: { id: 'deleted' },
+      identity: { email: 'deleted@users.invalid', password: null },
+    });
+    const result = await service.capture(original).record(tombstone, {
       ...activity,
+      ...resource,
       event: 'identity.account.deleted',
-      resourceType: AuditResourceType.IDENTITY_USER,
-      resourceId: 'user-1',
-      before,
-      after,
-      includeSnapshotContext: true,
     });
     expect(result?.before).toMatchObject({
-      id: 'user-1',
-      profile: before.profile,
-      status: { key: 'active' },
-      identity: { email: '[CHANGED]' },
+      profile,
+      status: 'active',
+      identity: { email: 'original@example.test', password: '[REDACTED]' },
     });
     expect(result?.after).toMatchObject({
-      id: 'user-1',
-      profile: before.profile,
-      status: { key: 'deleted' },
-      metadata: after.metadata,
+      profile,
+      status: 'deleted',
+      identity: { email: 'deleted@users.invalid', password: '[REDACTED]' },
     });
-    expect(result?.changes).toMatchObject({
-      status: { key: { before: 'active', after: 'deleted' } },
-      identity: { email: { before: '[CHANGED]', after: '[CHANGED]' } },
+    expect(result?.changes).toEqual({
+      status: { before: 'active', after: 'deleted' },
+      identity: {
+        email: {
+          before: 'original@example.test',
+          after: 'deleted@users.invalid',
+        },
+        password: { before: '[REDACTED]', after: '[REDACTED]' },
+      },
     });
-    expect(result?.changes).not.toHaveProperty('profile');
-    expect(JSON.stringify(result)).not.toMatch(
-      /original@example|deleted-random|private-hash/,
-    );
+    expect(JSON.stringify(result)).not.toContain('private-hash');
   });
 
   it('generates a unique operation ID instead of reusing the request ID', async () => {
@@ -253,29 +268,25 @@ describe(AuditService.name, () => {
     expect(repository.create).not.toHaveBeenCalled();
   });
 
-  it('records a semantic event with safe snapshots and field-level changes', async () => {
-    const result = await service.record({
-      ...activity,
-      event: 'identity.profile.updated',
-      resourceType: AuditResourceType.IDENTITY_PROFILE,
-      resourceId: 'profile-1',
-      before: { name: { first: 'Old' }, phone: '111', password: 'secret' },
-      after: { name: { first: 'New' }, phone: '222', password: 'changed' },
+  it('records creation and removal using the transaction manager', async () => {
+    const manager = repository as unknown as EntityManager;
+    const created = await service
+      .capture(null)
+      .record(user(), { ...activity, ...resource }, manager);
+    const removed = await service
+      .capture(user())
+      .record(null, { ...activity, ...resource }, manager);
+    expect(created).toMatchObject({
+      before: {},
+      after: { id: 'user-1' },
+      changes: { id: { before: null, after: 'user-1' } },
     });
-
-    expect(repository.create).toHaveBeenCalledWith(
-      AuditEventEntity,
-      expect.objectContaining({
-        before: { name: { first: 'Old' } },
-        after: { name: { first: 'New' } },
-        changes: {
-          name: {
-            first: { before: 'Old', after: 'New' },
-          },
-        },
-      }),
-    );
-    expect(result).not.toHaveProperty('category');
+    expect(removed).toMatchObject({
+      before: { id: 'user-1' },
+      after: {},
+      changes: { id: { before: 'user-1', after: null } },
+    });
+    expect(repository.insert).toHaveBeenCalledTimes(2);
   });
 
   it('recursively redacts unified input across every JSON output column', async () => {
@@ -296,40 +307,43 @@ describe(AuditService.name, () => {
       'known-api-key',
     ];
 
-    await service.record({
-      ...activity,
-      event: 'identity.user.updated',
-      resourceType: AuditResourceType.IDENTITY_USER,
-      resourceId: 'user-1',
-      metadata: {
-        password: secrets[0],
-        verification_code: secrets[2],
-        refresh_token: secrets[4],
-        mfa_secret: secrets[5],
-        cookie: secrets[6],
-        authorization: secrets[7],
-        request_body: secrets[8],
-        exception: secrets[9],
-        postmark_api_key: secrets[10],
-        r2_secret: secrets[11],
-        encryption_key: secrets[12],
-        api_credential: secrets[13],
-        ip: '203.0.113.42',
-        user_agent: 'private browser fingerprint',
-      },
-      before: {
-        id: 'user-1',
-        identity: { email: 'old@example.test', password: secrets[0] },
-        metadata: { mfa_enabled: false, reset_code: secrets[2] },
-        token_hash: secrets[1],
-      },
-      after: {
-        id: 'user-1',
-        identity: { email: 'new@example.test', password: secrets[1] },
-        metadata: { mfa_enabled: true, verification_code: secrets[2] },
-        access_token: secrets[3],
-      },
-    });
+    await service
+      .capture(
+        user({
+          identity: { email: 'old@example.test', password: secrets[0] },
+          metadata: { mfa_enabled: false, reset_code: secrets[2] },
+          token_hash: secrets[1],
+        }),
+      )
+      .record(
+        user({
+          identity: { email: 'new@example.test', password: secrets[1] },
+          metadata: { mfa_enabled: true, verification_code: secrets[2] },
+          access_token: secrets[3],
+        }),
+        {
+          ...activity,
+          event: 'identity.user.updated',
+          resourceType: AuditResourceType.IDENTITY_USER,
+          resourceId: 'user-1',
+          metadata: {
+            password: secrets[0],
+            verification_code: secrets[2],
+            refresh_token: secrets[4],
+            mfa_secret: secrets[5],
+            cookie: secrets[6],
+            authorization: secrets[7],
+            request_body: secrets[8],
+            exception: secrets[9],
+            postmark_api_key: secrets[10],
+            r2_secret: secrets[11],
+            encryption_key: secrets[12],
+            api_credential: secrets[13],
+            ip: '203.0.113.42',
+            user_agent: 'private browser fingerprint',
+          },
+        },
+      );
 
     const [, stored] = repository.insert.mock.calls[0] as [
       typeof AuditEventEntity,
@@ -345,11 +359,13 @@ describe(AuditService.name, () => {
       for (const secret of secrets) expect(serialized).not.toContain(secret);
     }
     expect(stored.before).toEqual({
-      identity: { email: '[CHANGED]' },
+      id: 'user-1',
+      identity: { email: 'old@example.test', password: '[REDACTED]' },
       metadata: { mfa_enabled: false },
     });
     expect(stored.after).toEqual({
-      identity: { email: '[CHANGED]' },
+      id: 'user-1',
+      identity: { email: 'new@example.test', password: '[REDACTED]' },
       metadata: { mfa_enabled: true },
     });
 
@@ -359,57 +375,66 @@ describe(AuditService.name, () => {
     });
   });
 
-  it('does not persist an entity record without a meaningful safe change', async () => {
-    const result = await service.record({
-      ...activity,
-      event: 'identity.user.roles_changed',
-      resourceType: AuditResourceType.IDENTITY_USER,
-      resourceId: 'user-1',
-      before: { id: 'user-1', roles: ['role-2', 'role-1'] },
-      after: { id: 'user-1', roles: ['role-1', 'role-2'] },
+  it('skips no-ops unless explicitly meaningful', async () => {
+    const capture = service.capture(user());
+    expect(
+      await capture.record(user(), { ...activity, ...resource }),
+    ).toBeNull();
+    expect(repository.insert).not.toHaveBeenCalled();
+    expect(
+      await capture.record(user(), {
+        ...activity,
+        ...resource,
+        meaningfulWithoutChanges: true,
+      }),
+    ).toMatchObject({
+      before: { id: 'user-1' },
+      after: { id: 'user-1' },
+      changes: {},
     });
+    expect(repository.insert).toHaveBeenCalledTimes(1);
+  });
 
-    expect(result).toBeNull();
-    expect(repository.create).not.toHaveBeenCalled();
+  it.each(['before', 'after', 'changes', 'diff'])(
+    'rejects caller-supplied %s',
+    (field) => {
+      const input = { ...activity, ...resource, [field]: { password: 'raw' } };
+      expect(() => service.record(input)).toThrow('Use capture()');
+      expect(() => service.capture(null).record(user(), input)).toThrow(
+        'Use capture()',
+      );
+      expect(repository.insert).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects empty and mismatched captures before persistence', () => {
+    expect(() =>
+      service.capture(null).record(null, { ...activity, ...resource }),
+    ).toThrow('must match');
+    expect(() =>
+      service.capture(user()).record(null, {
+        ...activity,
+        ...resource,
+        resourceType: AuditResourceType.IDENTITY_PHONE,
+      }),
+    ).toThrow('must match');
+    expect(() =>
+      service
+        .capture(null)
+        .record({ password: 'secret' }, { ...activity, ...resource }),
+    ).toThrow('must match');
     expect(repository.insert).not.toHaveBeenCalled();
   });
 
-  it('persists an explicitly meaningful event even when snapshots do not change', async () => {
-    await service.record({
-      ...activity,
-      event: 'identity.profile.reviewed',
-      resourceType: AuditResourceType.IDENTITY_PROFILE,
-      resourceId: 'profile-1',
-      before: { name: { first: 'Same' } },
-      after: { name: { first: 'Same' } },
-      meaningfulWithoutChanges: true,
-      operationId: 'operation-1',
-    });
-
-    expect(repository.create).toHaveBeenCalledWith(
-      AuditEventEntity,
-      expect.objectContaining({
-        operation_id: 'operation-1',
-        before: {},
-        after: {},
-        changes: {},
-      }),
-    );
-  });
-
-  it('rejects a lone snapshot and snapshots without a registered resource policy', () => {
-    expect(() => service.record({ ...activity, before: {} })).toThrow(
-      'before and after must be supplied together',
+  it('requires resource information for captured changes', () => {
+    expect(() => service.capture(null).record(user(), activity)).toThrow(
+      'resourceType is required',
     );
     expect(() =>
-      service.record({
-        ...activity,
-        resourceType: 'unregistered' as never,
-        resourceId: 'resource-1',
-        before: {},
-        after: {},
-      }),
-    ).toThrow('resourceType is invalid');
+      service
+        .capture(null)
+        .record(user(), { ...activity, resourceType: resource.resourceType }),
+    ).toThrow('resourceId is required');
   });
 
   it.each([
@@ -561,20 +586,19 @@ describe(AuditService.name, () => {
   });
 
   it('normalizes relation objects to a stable, unique ID list', async () => {
-    await service.record({
-      ...activity,
-      event: 'identity.user.roles_changed',
-      resourceType: AuditResourceType.IDENTITY_USER,
-      resourceId: 'user-1',
-      before: { roles: [{ id: 'role-b' }, { id: 'role-a' }] },
-      after: { roles: ['role-c', 'role-a', 'role-c'] },
-    });
+    await service
+      .capture(user({ roles: [{ id: 'role-b' }, { id: 'role-a' }] }))
+      .record(user({ roles: ['role-c', 'role-a', 'role-c'] }), {
+        ...activity,
+        ...resource,
+        event: 'identity.user.roles_changed',
+      });
 
     expect(repository.create).toHaveBeenCalledWith(
       AuditEventEntity,
       expect.objectContaining({
-        before: { roles: ['role-a', 'role-b'] },
-        after: { roles: ['role-a', 'role-c'] },
+        before: { id: 'user-1', roles: ['role-a', 'role-b'] },
+        after: { id: 'user-1', roles: ['role-a', 'role-c'] },
       }),
     );
   });

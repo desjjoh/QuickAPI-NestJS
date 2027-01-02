@@ -19,7 +19,6 @@ import {
 } from '@/../test/helpers/identity.fixtures';
 import { MeApiService } from '@/modules/api/v1/account/services/me.service';
 import { TransactionLifecycle } from '@/common/helpers/transaction.helper';
-import { AuditRedactionService } from '@/modules/domain/audit/services/audit-redaction.service';
 import { EmailVerificationService } from '@/modules/domain/identity/services/email-verification.service';
 import {
   AUDIT_EVENT_MATRIX,
@@ -95,9 +94,8 @@ describe('MeApiService', () => {
       verifyChallenge: jest.fn().mockResolvedValue(user),
       enable: jest.fn(),
     };
-    const auditSvc = {
-      record: jest.fn().mockResolvedValue({}),
-    };
+    const record = jest.fn().mockResolvedValue({});
+    const auditSvc = { capture: jest.fn(() => ({ record })), record };
     return {
       service: new MeApiService(
         userSvc as unknown as UserService,
@@ -137,6 +135,7 @@ describe('MeApiService', () => {
       transactionLifecycle,
     );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: 'identity.account.deleted',
         actorId: user.id,
@@ -159,6 +158,7 @@ describe('MeApiService', () => {
     expect(userSvc.transaction).not.toHaveBeenCalled();
     expect(lifecycle.deleteUser).toHaveBeenCalledTimes(1);
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: 'identity.account.deleted',
         subjectId: user.id,
@@ -194,23 +194,15 @@ describe('MeApiService', () => {
       expect.any(Function),
       { where: { id: fresh.id }, lock: { mode: 'pessimistic_write' } },
     );
+    expect(auditSvc.capture).toHaveBeenCalledWith(fresh);
     expect(auditSvc.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        actorId: fresh.id,
-        subjectId: fresh.id,
-        includeSnapshotContext: true,
-        before: expect.objectContaining({
-          profile: expect.objectContaining({
-            name: { first: 'Fresh', last: fresh.profile.name.last },
-          }),
-        }),
-        after: expect.objectContaining({
-          status: expect.objectContaining({ key: 'deleted' }),
-          metadata: expect.objectContaining({
-            deleted_at: deletedAt.toISOString(),
-          }),
+        status: expect.objectContaining({ key: 'deleted' }),
+        metadata: expect.objectContaining({
+          deleted_at: deletedAt,
         }),
       }),
+      expect.objectContaining({ actorId: fresh.id, subjectId: fresh.id }),
       manager,
     );
   });
@@ -223,6 +215,7 @@ describe('MeApiService', () => {
     expect(mfaSvc.disable).toHaveBeenCalledWith(user);
     expect(credentials.recordMfaChanged).toHaveBeenCalledWith(user, false);
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: 'identity.mfa.disabled',
         actorId: user.id,
@@ -264,6 +257,7 @@ describe('MeApiService', () => {
       session.id,
     );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: 'identity.mfa.enabled',
         actorId: user.id,
@@ -344,17 +338,19 @@ describe('MeApiService', () => {
       res,
     );
 
+    expect(auditSvc.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({ email: user.identity.email }),
+      }),
+    );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identity: expect.objectContaining({ email: updated.identity.email }),
+      }),
       expect.objectContaining({
         event:
           AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].EMAIL_CHANGE_COMPLETED,
         sessionId: session.id,
-        before: expect.objectContaining({
-          identity: { email: user.identity.email },
-        }),
-        after: expect.objectContaining({
-          identity: { email: updated.identity.email },
-        }),
       }),
     );
     expect(refreshSvc.issueTokens).toHaveBeenCalledWith(updated, res, session);
@@ -412,18 +408,20 @@ describe('MeApiService', () => {
       }),
     );
     expect(refreshSvc.issueTokens).toHaveBeenCalledWith(user, res, session);
+    expect(auditSvc.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: user.id,
+        metadata: expect.objectContaining({ last_changed_password: null }),
+      }),
+    );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.objectContaining({ id: user.id }),
       expect.objectContaining({
         event: 'identity.password.changed',
         actorId: user.id,
         subjectId: user.id,
         resourceId: user.id,
         sessionId: session.id,
-        before: expect.objectContaining({
-          id: user.id,
-          metadata: expect.objectContaining({ last_changed_password: null }),
-        }),
-        after: expect.objectContaining({ id: user.id }),
       }),
     );
   });
@@ -443,17 +441,8 @@ describe('MeApiService', () => {
       res,
     );
 
-    const input = auditSvc.record.mock.calls[0][0];
-    const serialized = JSON.stringify(
-      new AuditRedactionService().redactDiff(
-        input.resourceType,
-        input.before,
-        input.after,
-      ),
-    );
-    expect(serialized).toContain('[CHANGED]');
-    expect(serialized).not.toContain(user.identity.email);
-    expect(serialized).not.toContain('new-secret@example.test');
+    const serialized = JSON.stringify(auditSvc.record.mock.calls[0]);
+    expect(serialized).toContain('new-secret@example.test');
     expect(serialized).not.toContain('private-challenge');
     expect(serialized).not.toContain('654321');
   });

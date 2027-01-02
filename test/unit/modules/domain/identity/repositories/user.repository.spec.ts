@@ -12,7 +12,8 @@ import { UserRepository } from '@/modules/domain/identity/repositories/user.repo
 
 const setup = () => {
   const builder = {
-    leftJoinAndSelect: jest.fn(),
+    leftJoin: jest.fn(),
+    select: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
     addSelect: jest.fn(),
@@ -61,7 +62,7 @@ describe('UserRepository', () => {
     });
   });
 
-  it('builds the complete paginated user query', async () => {
+  it('selects only directory fields and relation IDs for paginated users', async () => {
     const { builder, manager, repository } = setup();
 
     await repository.paginate(manager, {
@@ -72,7 +73,30 @@ describe('UserRepository', () => {
       skip: 40,
     } as unknown as UserPaginationOptions);
 
-    expect(builder.leftJoinAndSelect).toHaveBeenCalledTimes(13);
+    expect(builder.leftJoin.mock.calls).toEqual([
+      ['user.profile', 'profile'],
+      ['user.status', 'status'],
+      ['user.roles', 'roles'],
+      ['profile.media.avatar', 'avatar'],
+    ]);
+    expect(builder.select).toHaveBeenCalledWith([
+      'user.id',
+      'user.createdAt',
+      'user.administration_version',
+      'user.identity.email',
+      'profile.id',
+      'profile.name.first',
+      'profile.name.last',
+      'status.id',
+      'status.key',
+      'status.label',
+      'roles.id',
+      'roles.key',
+      'roles.label',
+      'roles.protected',
+      'avatar.id',
+      'avatar.storage_key',
+    ]);
     expect(builder.where).toHaveBeenCalledWith('status.key != :deletedStatus', {
       deletedStatus: 'deleted',
     });
@@ -82,12 +106,11 @@ describe('UserRepository', () => {
     expect(nested.where).toHaveBeenCalledWith(expect.any(String), {
       query: '%Ada%',
     });
-    expect(builder.addSelect).toHaveBeenCalledWith(
-      "CONCAT(profile.name.first, ' ', profile.name.last)",
-      'fullname',
-    );
+    expect(builder.addSelect).not.toHaveBeenCalled();
+    expect(builder.getManyAndCount).toHaveBeenCalledTimes(1);
     expect(builder.orderBy).toHaveBeenCalledWith({
       'user.createdAt': 'DESC',
+      'user.identity.email': 'DESC',
     });
     expect(builder.take).toHaveBeenCalledWith(20);
     expect(builder.skip).toHaveBeenCalledWith(40);
@@ -106,7 +129,15 @@ describe('UserRepository', () => {
         skip: 0,
       } as unknown as UserPaginationOptions);
 
-      expect(builder.orderBy).toHaveBeenCalledWith({ [sort]: 'ASC' });
+      expect(builder.addSelect.mock.calls).toEqual(
+        sort === 'fullname'
+          ? [["CONCAT(profile.name.first, ' ', profile.name.last)", 'fullname']]
+          : [[sort]],
+      );
+      expect(builder.orderBy).toHaveBeenCalledWith({
+        [sort]: 'ASC',
+        'user.identity.email': 'ASC',
+      });
     },
   );
 

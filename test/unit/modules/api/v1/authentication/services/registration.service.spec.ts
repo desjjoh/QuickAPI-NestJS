@@ -14,7 +14,6 @@ import {
   AuditEventDomain,
 } from '@/config/audit-events.config';
 import { EmailVerificationService } from '@/modules/domain/identity/services/email-verification.service';
-import { AuditRedactionService } from '@/modules/domain/audit/services/audit-redaction.service';
 
 describe('RegistrationService', () => {
   const dto = {
@@ -51,7 +50,8 @@ describe('RegistrationService', () => {
       verifyRegistrationToken: jest.fn().mockResolvedValue(userFixture()),
     };
     const registrationTokenSvc = { findPendingByEmail: jest.fn() };
-    const auditSvc = { record: jest.fn().mockResolvedValue({}) };
+    const record = jest.fn().mockResolvedValue({});
+    const auditSvc = { capture: jest.fn(() => ({ record })), record };
     return {
       service: new RegistrationService(
         userSvc as unknown as UserService,
@@ -154,7 +154,9 @@ describe('RegistrationService', () => {
       '123456',
     );
     expect(issueSession).toHaveBeenCalledWith(created);
+    expect(auditSvc.capture).toHaveBeenCalledWith(null);
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'created-user' }),
       expect.objectContaining({
         event:
           AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY]
@@ -163,20 +165,7 @@ describe('RegistrationService', () => {
         actorId: 'created-user',
         subjectId: 'created-user',
         sessionId: 'registration-session',
-        before: {},
-        after: expect.objectContaining({ id: 'created-user' }),
       }),
-    );
-    const input = auditSvc.record.mock.calls[0][0];
-    const diff = new AuditRedactionService().redactDiff(
-      input.resourceType,
-      input.before,
-      input.after,
-    );
-    expect(diff.before).toEqual({});
-    expect(diff.after).not.toHaveProperty('identity.password');
-    expect(diff.changes).toEqual(
-      expect.objectContaining({ id: { before: null, after: 'created-user' } }),
     );
   });
 });

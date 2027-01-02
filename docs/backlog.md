@@ -29,11 +29,16 @@ Follow up by reproducing the timeout while retaining per-hook shutdown timings, 
 
 ## Deliberately deferred
 
+- **Administrator permissions.** Revisit with the User Management panel. `RoleSeeder` grants every user administration
+  permission except `delete_users`, so new permissions are granted on reseed.
+  Agree on an explicit list and decide whether to retain the unused
+  `create_users` and `update_users` permissions. The seeder only adds grants.
+  Plan a targeted migration for any approved revocations, preserving custom
+  roles. Verify fresh seeds, existing installations and repeated seeding.
 - Deployment access policy for enabled Swagger: `/docs` and `/docs-json` are not protected by the operations-key guards. Keep them disabled or restrict access at ingress; do not assume the metrics/diagnostics credential also protects documentation.
 - Operational backlog/expiry/failure/contention checks and alert delivery. The decision was to skip new automated monitoring actions; existing logs and opt-in HTTP/Node metrics remain.
 - Standardized DLQ events, support-ticket creation/linkage, and authorized operator retry workflows. Current terminal cleanup failures cannot be revived by simply retrying a Bull job.
 - Provider/bucket-wide reconciliation for old or externally created objects outside the tracked upload registry. Current reconciliation covers tracked uploads and late writes to never-reused keys.
-- User pagination optimization. Review user queries with representative data before changing them.
 - Routine database cleanup. Define retention periods for old records and schedule cleanup in bounded batches. Verify that orphaned rows are safe to remove and preserve historical audit totals when archiving or removing events.
 - Retention/purge policy for storage tombstones and terminal failure records. Do not remove ownership fences without proving late-write/reference safety.
 

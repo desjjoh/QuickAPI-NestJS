@@ -1,11 +1,15 @@
+import { Exclude, Type } from 'class-transformer';
 import { Column, Entity } from 'typeorm';
 
 import { BaseEntity } from '@/common/entities/base.entity';
 
-export type RegistrationTokenMetadata = {
-  email: string;
-  password: string;
-  profile: {
+export class RegistrationTokenMetadata {
+  public readonly email!: string;
+
+  @Exclude()
+  public readonly password!: string;
+
+  public readonly profile!: {
     name: {
       first: string;
       last: string;
@@ -21,13 +25,14 @@ export type RegistrationTokenMetadata = {
       timezone: { id: string };
     };
   };
-};
+}
 
 @Entity('registration_tokens')
 export class RegistrationTokenEntity extends BaseEntity {
   @Column({ type: 'varchar', length: 254 })
   public readonly email!: string;
 
+  @Exclude()
   @Column({ type: 'varchar', length: 128 })
   public readonly token_hash!: string;
 
@@ -37,6 +42,7 @@ export class RegistrationTokenEntity extends BaseEntity {
   @Column({ type: 'datetime', nullable: true })
   public readonly consumed_at!: Date | null;
 
+  @Exclude()
   @Column({ type: 'varchar', length: 128, nullable: true })
   public readonly mfa_code_hash!: string | null;
 
@@ -46,6 +52,7 @@ export class RegistrationTokenEntity extends BaseEntity {
   @Column({ type: 'datetime', nullable: true })
   public readonly locked_at!: Date | null;
 
+  @Type(() => RegistrationTokenMetadata)
   @Column({ type: 'json' })
   public readonly metadata!: RegistrationTokenMetadata;
 }

@@ -1,3 +1,4 @@
+import { Exclude } from 'class-transformer';
 import { Column, Entity, JoinColumn, ManyToOne, type Relation } from 'typeorm';
 
 import { AccountTokenType } from '@/config/token.config';
@@ -17,6 +18,7 @@ export class AccountTokenEntity extends BaseEntity {
   @Column({ type: 'enum', enum: AccountTokenType })
   public readonly type!: AccountTokenType;
 
+  @Exclude()
   @Column({ type: 'varchar', length: 128 })
   public readonly token_hash!: string;
 
@@ -26,6 +28,7 @@ export class AccountTokenEntity extends BaseEntity {
   @Column({ type: 'datetime', nullable: true })
   public readonly consumed_at!: Date | null;
 
+  @Exclude()
   @Column({ type: 'varchar', length: 128, nullable: true })
   public readonly mfa_code_hash!: string | null;
 

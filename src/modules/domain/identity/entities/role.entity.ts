@@ -15,6 +15,9 @@ export class RoleEntity extends BaseEntity {
   @Column({ type: 'text', nullable: true, default: null })
   public readonly description!: string | null;
 
+  @Column({ type: 'boolean', default: false })
+  public readonly protected!: boolean;
+
   @ManyToMany(() => UserEntity, (user) => user.roles)
   public readonly users?: UserEntity[];
 

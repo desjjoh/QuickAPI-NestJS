@@ -27,7 +27,6 @@ import { UserService } from '@/modules/domain/identity/services/user.service';
 import { UserProfileService } from '@/modules/domain/identity/services/user-profile.service';
 import { RegionEntity } from '@/modules/domain/library/entities/region.entity';
 import { LibraryReferenceService } from '@/modules/domain/library/services/library-reference.service';
-import { ImageEntity } from '@/modules/domain/media/entities/image.entity';
 import {
   CreateImageInput,
   ImageService,
@@ -59,7 +58,7 @@ export class ProfileApiService {
   ): Promise<UserDto> {
     const { manager } = requireApplicationTransaction();
     const current = await this.lockUser(manager, user.id);
-    const personalBefore = this.profilePersonal(current);
+    const audit = this.audit.capture(current.profile);
     const after = await this.userSvc.updateUser(
       current,
       {
@@ -80,15 +79,16 @@ export class ProfileApiService {
       manager,
     );
 
-    await this.record(
+    await audit.record(
+      after.profile,
+      this.auditInput(
+        IdentityAuditEvents.PROFILE_PERSONAL_INFORMATION_CHANGED,
+        AuditResourceType.IDENTITY_PROFILE,
+        current.profile.id,
+        user.id,
+        false,
+      ),
       manager,
-      IdentityAuditEvents.PROFILE_PERSONAL_INFORMATION_CHANGED,
-      AuditResourceType.IDENTITY_PROFILE,
-      current.profile.id,
-      personalBefore,
-      this.profilePersonal(after),
-      user.id,
-      false,
     );
 
     return new UserDto(after, await this.refreshSvc.toSessionDto(session));
@@ -104,7 +104,6 @@ export class ProfileApiService {
       session,
       IdentityAuditEvents.PROFILE_COUNTRY_CHANGED,
       { profile: { region: { country: { id: dto.country_id } } } },
-      'country_id',
     );
   }
 
@@ -118,7 +117,6 @@ export class ProfileApiService {
       session,
       IdentityAuditEvents.PROFILE_TIMEZONE_CHANGED,
       { profile: { region: { timezone: { id: dto.timezone_id } } } },
-      'timezone_id',
     );
   }
 
@@ -130,6 +128,7 @@ export class ProfileApiService {
     const { manager, lifecycle } = requireApplicationTransaction();
     const current = await this.lockUser(manager, user.id);
     const existing = current.profile.media.avatar ?? null;
+    const audit = this.audit.capture(existing);
     const metadata: CreateImageInput = {
       file,
       alt_text: `Profile avatar for user id#${user.id}`,
@@ -153,17 +152,18 @@ export class ProfileApiService {
       manager,
     );
 
-    await this.record(
+    await audit.record(
+      image,
+      this.auditInput(
+        existing
+          ? IdentityAuditEvents.PROFILE_AVATAR_REPLACED
+          : IdentityAuditEvents.PROFILE_AVATAR_ASSIGNED,
+        AuditResourceType.IDENTITY_IMAGE,
+        image.id,
+        user.id,
+        true,
+      ),
       manager,
-      existing
-        ? IdentityAuditEvents.PROFILE_AVATAR_REPLACED
-        : IdentityAuditEvents.PROFILE_AVATAR_ASSIGNED,
-      AuditResourceType.IDENTITY_IMAGE,
-      image.id,
-      this.imageDocument(existing),
-      this.imageDocument(image),
-      user.id,
-      true,
     );
 
     return new UserDto(after, await this.refreshSvc.toSessionDto(session));
@@ -179,17 +179,21 @@ export class ProfileApiService {
 
     if (!avatar)
       throw new BadRequestException('User does not have an avatar to remove.');
+    const audit = this.audit.capture(avatar);
+    const avatarId = avatar.id;
+
     await this.userProfileSvc.clearAvatar(current.profile.id, manager);
     await this.imgSvc.remove(avatar, manager, lifecycle);
-    await this.record(
-      manager,
-      IdentityAuditEvents.PROFILE_AVATAR_REMOVED,
-      AuditResourceType.IDENTITY_IMAGE,
-      avatar.id,
-      this.imageDocument(avatar),
+    await audit.record(
       null,
-      user.id,
-      true,
+      this.auditInput(
+        IdentityAuditEvents.PROFILE_AVATAR_REMOVED,
+        AuditResourceType.IDENTITY_IMAGE,
+        avatarId,
+        user.id,
+        true,
+      ),
+      manager,
     );
     const updated = await this.userSvc.findByIdOrFail(user.id, manager);
 
@@ -215,6 +219,7 @@ export class ProfileApiService {
 
     const current = await this.lockUser(manager, user.id);
     const address = current.profile.contact.address;
+    const audit = this.audit.capture(address ?? null);
     const payload: DeepPartial<AddressEntity> = {
       ...(address ? { id: address.id } : {}),
       address_line_1: dto.address_line_1,
@@ -232,17 +237,18 @@ export class ProfileApiService {
     );
     const result = after.profile.contact.address!;
 
-    await this.record(
+    await audit.record(
+      result,
+      this.auditInput(
+        address
+          ? IdentityAuditEvents.PROFILE_ADDRESS_UPDATED
+          : IdentityAuditEvents.PROFILE_ADDRESS_CREATED,
+        AuditResourceType.IDENTITY_ADDRESS,
+        result.id,
+        user.id,
+        true,
+      ),
       manager,
-      address
-        ? IdentityAuditEvents.PROFILE_ADDRESS_UPDATED
-        : IdentityAuditEvents.PROFILE_ADDRESS_CREATED,
-      AuditResourceType.IDENTITY_ADDRESS,
-      result.id,
-      this.addressDocument(address),
-      this.addressDocument(result),
-      user.id,
-      true,
     );
 
     return new UserDto(after, await this.refreshSvc.toSessionDto(session));
@@ -263,6 +269,7 @@ export class ProfileApiService {
     const { manager } = requireApplicationTransaction();
     const current = await this.lockUser(manager, user.id);
     const phone = current.profile.contact.phone;
+    const audit = this.audit.capture(phone ?? null);
     const after = await this.userSvc.updateUser(
       current,
       {
@@ -273,17 +280,18 @@ export class ProfileApiService {
     );
     const result = after.profile.contact.phone!;
 
-    await this.record(
+    await audit.record(
+      result,
+      this.auditInput(
+        phone
+          ? IdentityAuditEvents.PROFILE_PHONE_UPDATED
+          : IdentityAuditEvents.PROFILE_PHONE_CREATED,
+        AuditResourceType.IDENTITY_PHONE,
+        result.id,
+        user.id,
+        true,
+      ),
       manager,
-      phone
-        ? IdentityAuditEvents.PROFILE_PHONE_UPDATED
-        : IdentityAuditEvents.PROFILE_PHONE_CREATED,
-      AuditResourceType.IDENTITY_PHONE,
-      result.id,
-      this.phoneDocument(phone),
-      this.phoneDocument(result),
-      user.id,
-      true,
     );
 
     return new UserDto(after, await this.refreshSvc.toSessionDto(session));
@@ -301,24 +309,21 @@ export class ProfileApiService {
     session: UserSessionEntity,
     event: IdentityAuditEvents,
     payload: DeepPartial<UserEntity>,
-    field: 'country_id' | 'timezone_id',
   ): Promise<UserDto> {
     const { manager } = requireApplicationTransaction();
     const current = await this.lockUser(manager, user.id);
+    const audit = this.audit.capture(current.profile);
     const after = await this.userSvc.updateUser(current, payload, {}, manager);
-    const value = (entity: UserEntity) =>
-      field === 'country_id'
-        ? entity.profile.region.country.id
-        : entity.profile.region.timezone.id;
 
-    await this.record(
+    await audit.record(
+      after.profile,
+      this.auditInput(
+        event,
+        AuditResourceType.IDENTITY_PROFILE,
+        current.profile.id,
+        user.id,
+      ),
       manager,
-      event,
-      AuditResourceType.IDENTITY_PROFILE,
-      current.profile.id,
-      { id: current.profile.id, [field]: value(current) },
-      { id: after.profile.id, [field]: value(after) },
-      user.id,
     );
 
     return new UserDto(after, await this.refreshSvc.toSessionDto(session));
@@ -337,6 +342,9 @@ export class ProfileApiService {
       throw new BadRequestException(
         `User does not have an ${kind === 'address' ? 'address' : 'phone'} to remove.`,
       );
+    const audit = this.audit.capture(contact);
+    const contactId = contact.id;
+
     if (kind === 'address')
       await this.userProfileSvc.deleteAddress(
         contact as UserAddressEntity,
@@ -347,21 +355,20 @@ export class ProfileApiService {
         contact as UserPhoneEntity,
         manager,
       );
-    await this.record(
-      manager,
-      kind === 'address'
-        ? IdentityAuditEvents.PROFILE_ADDRESS_REMOVED
-        : IdentityAuditEvents.PROFILE_PHONE_REMOVED,
-      kind === 'address'
-        ? AuditResourceType.IDENTITY_ADDRESS
-        : AuditResourceType.IDENTITY_PHONE,
-      contact.id,
-      kind === 'address'
-        ? this.addressDocument(contact as UserAddressEntity)
-        : this.phoneDocument(contact as UserPhoneEntity),
+    await audit.record(
       null,
-      user.id,
-      true,
+      this.auditInput(
+        kind === 'address'
+          ? IdentityAuditEvents.PROFILE_ADDRESS_REMOVED
+          : IdentityAuditEvents.PROFILE_PHONE_REMOVED,
+        kind === 'address'
+          ? AuditResourceType.IDENTITY_ADDRESS
+          : AuditResourceType.IDENTITY_PHONE,
+        contactId,
+        user.id,
+        true,
+      ),
+      manager,
     );
     const updated = await this.userSvc.findByIdOrFail(user.id, manager);
 
@@ -375,85 +382,26 @@ export class ProfileApiService {
     return this.userSvc.lockByIdOrFail(id, manager);
   }
 
-  private record(
-    manager: EntityManager,
+  private auditInput(
     event: IdentityAuditEvents,
     resourceType: AuditResourceType,
     resourceId: string,
-    before: unknown,
-    after: unknown,
     userId: string,
     meaningfulWithoutChanges = false,
   ) {
-    return this.audit.record(
-      {
-        domain: AuditEventDomain.IDENTITY,
-        event,
-        actorType: AuditActorType.USER,
-        actorId: userId,
-        subjectType: AuditSubjectType.USER,
-        subjectId: userId,
-        resourceType,
-        resourceId,
-        source: AuditSource.HTTP,
-        metadata: {},
-        before,
-        after,
-        meaningfulWithoutChanges,
-      },
-      manager,
-    );
-  }
-
-  private profilePersonal(user: UserEntity) {
     return {
-      id: user.profile.id,
-      first_name: user.profile.name.first,
-      last_name: user.profile.name.last,
-      preferred_name: user.profile.name.preferred,
-      biography: user.profile.personal.bio,
-      date_of_birth: user.profile.personal.dob,
-      gender_id: user.profile.personal.gender.id,
+      domain: AuditEventDomain.IDENTITY,
+      event,
+      actorType: AuditActorType.USER,
+      actorId: userId,
+      subjectType: AuditSubjectType.USER,
+      subjectId: userId,
+      resourceType,
+      resourceId,
+      source: AuditSource.HTTP,
+      metadata: {},
+      meaningfulWithoutChanges,
     };
-  }
-
-  private phoneDocument(phone: UserPhoneEntity | null) {
-    return (
-      phone && {
-        id: phone.id,
-        country_id: phone.country.id,
-        calling_code: phone.phone_calling_code,
-        national_number: phone.phone_national_number,
-        e164: phone.phone_e164,
-      }
-    );
-  }
-
-  private addressDocument(address: UserAddressEntity | null) {
-    return (
-      address && {
-        id: address.id,
-        address_line_1: address.address_line_1,
-        address_line_2: address.address_line_2,
-        city: address.city,
-        region_id: address.region.id,
-        postal_code: address.postal_code,
-        country_id: address.country.id,
-      }
-    );
-  }
-
-  private imageDocument(image: ImageEntity | null) {
-    return (
-      image && {
-        id: image.id,
-        filename: image.filename,
-        mime_type: image.mime_type,
-        size_bytes: image.size_bytes,
-        width: image.width,
-        height: image.height,
-      }
-    );
   }
 
   private getPhonePayload(

@@ -1,6 +1,19 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-import { IsEnum, IsOptional } from 'class-validator';
+import { Transform, type TransformFnParams } from 'class-transformer';
+import {
+  ArrayNotEmpty,
+  IsBoolean,
+  IsDate,
+  IsEnum,
+  IsIn,
+  isISO8601,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+import { ACCOUNT_STATUS_KEYS } from '@/config/statuses.config';
 
 import { PaginationOptions } from '@/common/models/pagination.model';
 import { BaseModel } from '@/common/models/base.model';
@@ -27,6 +40,27 @@ enum SORT_OPTIONS {
   STATUS = 'status',
 }
 
+const directoryStatuses = [
+  ACCOUNT_STATUS_KEYS.ACTIVE,
+  ACCOUNT_STATUS_KEYS.DISABLED,
+  ACCOUNT_STATUS_KEYS.LOCKED,
+] as const;
+
+function queryKeys({ value }: TransformFnParams): unknown[] {
+  return Array.isArray(value) ? value : [value];
+}
+
+function queryTimestamp({ value }: TransformFnParams): unknown {
+  if (
+    typeof value === 'string' &&
+    isISO8601(value, { strict: true, strictSeparator: true }) &&
+    /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+  )
+    return new Date(value);
+
+  return value;
+}
+
 export class UserPaginationOptions extends PaginationOptions {
   @ApiPropertyOptional({
     description: 'Sort order for the users list. Defaults to `CREATED`.',
@@ -37,6 +71,91 @@ export class UserPaginationOptions extends PaginationOptions {
   @IsEnum(SORT_OPTIONS)
   @IsOptional()
   public readonly sort: SORT_OPTIONS = SORT_OPTIONS.CREATED;
+
+  @ApiPropertyOptional({
+    enum: [...directoryStatuses],
+    isArray: true,
+    description: 'Match any selected account status key.',
+  })
+  @IsOptional()
+  @Transform(queryKeys, { toClassOnly: true })
+  @ArrayNotEmpty()
+  @IsIn(directoryStatuses, { each: true })
+  public readonly status?: (typeof directoryStatuses)[number][];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Match any assigned role key.',
+    example: ['administrator', 'user'],
+  })
+  @IsOptional()
+  @Transform(queryKeys, { toClassOnly: true })
+  @ArrayNotEmpty()
+  @IsString({ each: true })
+  @Matches(/\S/, { each: true })
+  @MaxLength(64, { each: true })
+  public readonly role?: string[];
+
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'Filter by whether MFA is enabled.',
+  })
+  @IsOptional()
+  @Transform(
+    ({ value }) =>
+      value === 'true' ? true : value === 'false' ? false : value,
+    { toClassOnly: true },
+  )
+  @IsBoolean()
+  public readonly mfaEnabled?: boolean;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description: 'Registered on or after this timestamp.',
+  })
+  @IsOptional()
+  @Transform(queryTimestamp, { toClassOnly: true })
+  @IsDate({
+    message: 'createdFrom must be a timestamp with an explicit UTC offset',
+  })
+  public readonly createdFrom?: Date;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description: 'Registered on or before this timestamp.',
+  })
+  @IsOptional()
+  @Transform(queryTimestamp, { toClassOnly: true })
+  @IsDate({
+    message: 'createdTo must be a timestamp with an explicit UTC offset',
+  })
+  public readonly createdTo?: Date;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description: 'Last signed in on or after this timestamp.',
+  })
+  @IsOptional()
+  @Transform(queryTimestamp, { toClassOnly: true })
+  @IsDate({
+    message: 'lastSignInFrom must be a timestamp with an explicit UTC offset',
+  })
+  public readonly lastSignInFrom?: Date;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description: 'Last signed in on or before this timestamp.',
+  })
+  @IsOptional()
+  @Transform(queryTimestamp, { toClassOnly: true })
+  @IsDate({
+    message: 'lastSignInTo must be a timestamp with an explicit UTC offset',
+  })
+  public readonly lastSignInTo?: Date;
 }
 
 export class IdentityDto {

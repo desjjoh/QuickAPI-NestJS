@@ -9,13 +9,13 @@ import { runInTransaction } from '@/common/helpers/transaction.helper';
 import { AuditSort } from '@/common/models/audit.model';
 import { Order, PaginationOptions } from '@/common/models/pagination.model';
 import { AuditActorType } from '@/config/audit-events.config';
+import { logger } from '@/config/logger.config';
 
 import { auditIntervalStart } from '../helpers/audit-interval';
 import { AuditIntervalTotalEntity } from '../entities/audit-interval-total.entity';
 import { AuditEventEntity } from '../entities/audit-event.entity';
 import { AuditQuery } from '../models/audit-query.model';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
-import type { AuditUserRead } from '../models/audit-user.model';
 
 const SORT_COLUMNS: Readonly<Record<AuditSort, string>> = {
   [AuditSort.OCCURRED_AT]: 'audit.occurred_at',
@@ -105,20 +105,26 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
     timeZone: string,
     asOf: Date,
   ) {
-    const zone = timeZone === 'UTC' ? '+00:00' : timeZone;
-    const [{ startDate, endDate }] = await manager.query<
-      { startDate: string | null; endDate: string | null }[]
+    const requestedZone = timeZone === 'UTC' ? '+00:00' : timeZone;
+    const [{ startDate, endDate, resolvedZone }] = await manager.query<
+      { startDate: string; endDate: string; resolvedZone: string | null }[]
     >(
-      `SELECT CAST(DATE_SUB(local_day, INTERVAL 1 YEAR) AS CHAR) AS startDate,
-              CAST(local_day AS CHAR) AS endDate
-       FROM (SELECT DATE(CONVERT_TZ(?, '+00:00', ?)) AS local_day) AS calendar`,
-      [asOf, zone],
+      `SELECT CAST(DATE_SUB(COALESCE(local_day, utc_day), INTERVAL 1 YEAR) AS CHAR) AS startDate,
+              CAST(COALESCE(local_day, utc_day) AS CHAR) AS endDate,
+              IF(local_day IS NULL, NULL, ?) AS resolvedZone
+       FROM (SELECT DATE(CONVERT_TZ(?, '+00:00', ?)) AS local_day,
+                    DATE(?) AS utc_day) AS calendar`,
+      [requestedZone, asOf, requestedZone, asOf],
     );
 
-    if (!startDate || !endDate)
-      throw new Error(
-        `MySQL cannot resolve audit calendar time zone: ${timeZone}`,
+    const zone = resolvedZone ?? '+00:00';
+
+    if (resolvedZone === null) {
+      logger.warn(
+        { timeZone },
+        'MySQL cannot resolve the audit calendar time zone. Using UTC.',
       );
+    }
 
     // Bound the indexed UTC scan before grouping. Filter on local dates to
     // handle changes of offset, including transitions at local midnight.
@@ -150,7 +156,7 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
   public findActorUsers(
     manager: EntityManager,
     ids: readonly string[],
-  ): Promise<AuditUserRead[]> {
+  ): Promise<UserEntity[]> {
     if (!ids.length) return Promise.resolve([]);
 
     return manager
@@ -160,18 +166,20 @@ export class AuditRepository extends DomainRepository<AuditEventEntity> {
       .innerJoin('actor.status', 'status')
       .leftJoin('profile.media.avatar', 'avatar')
       .select([
-        'actor.id AS id',
-        'actor.identity.email AS email',
-        'profile.name.first AS first',
-        'profile.name.last AS last',
-        'profile.name.preferred AS preferred',
-        'status.key AS status_key',
-        'status.label AS status_label',
-        'avatar.id AS avatar_id',
-        'avatar.storage_key AS avatar_key',
+        'actor.id',
+        'actor.identity.email',
+        'profile.id',
+        'profile.name.first',
+        'profile.name.last',
+        'profile.name.preferred',
+        'status.id',
+        'status.key',
+        'status.label',
+        'avatar.id',
+        'avatar.storage_key',
       ])
       .where('actor.id IN (:...ids)', { ids })
-      .getRawMany<AuditUserRead>();
+      .getMany();
   }
 
   private applyFilters(

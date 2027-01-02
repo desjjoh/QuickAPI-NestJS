@@ -1,6 +1,10 @@
 import { isUserDeleted } from '../policies/user-deletion.policy';
 import { applicationManager } from '@/common/helpers/transaction.helper';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { DeepPartial, EntityManager } from 'typeorm';
 
 import { omitUndefinedDeep } from '@/common/helpers/typing.helper';
@@ -30,6 +34,16 @@ export class UserService {
     pageOptions: UserPaginationOptions,
     manager: EntityManager = applicationManager(this.userRepo.manager),
   ): Promise<[UserEntity[], number]> {
+    const { createdFrom, createdTo, lastSignInFrom, lastSignInTo } =
+      pageOptions;
+
+    if (createdFrom && createdTo && createdFrom > createdTo)
+      throw new BadRequestException('createdFrom must not follow createdTo');
+    if (lastSignInFrom && lastSignInTo && lastSignInFrom > lastSignInTo)
+      throw new BadRequestException(
+        'lastSignInFrom must not follow lastSignInTo',
+      );
+
     return this.userRepo.paginate(manager, pageOptions);
   }
 

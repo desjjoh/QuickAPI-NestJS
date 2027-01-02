@@ -10,7 +10,7 @@ import {
 import { AccountTokenEntity } from '@/modules/domain/identity/entities/account-token.entity';
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
-import { AuditService } from '@/modules/domain/audit/services/audit.service';
+import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { IdentityAuditEvents } from '@/config/audit-events.config';
 import {
@@ -58,7 +58,7 @@ describe('Password reset', () => {
         .set('x-csrf-token', pending.csrf)
         .send(body);
     const audit = jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('audit unavailable'));
     await confirm().expect(500);
     expect(
@@ -249,6 +249,27 @@ describe('Password reset', () => {
       .send(body)
       .expect(401);
 
+    const audits = suite.dataSource.getRepository(AuditEventEntity);
+    const requested = IdentityAuditEvents.PASSWORD_RESET_REQUESTED;
+    expect(
+      await audits.findOneByOrFail({ subject_id: user.id, event: requested }),
+    ).toMatchObject({
+      after: { event: requested },
+      changes: { event: { before: null, after: requested } },
+    });
+    const completed = await audits.findOneByOrFail({
+      subject_id: user.id,
+      event: IdentityAuditEvents.PASSWORD_RESET_COMPLETED,
+    });
+    expect(completed).toMatchObject({
+      before: { identity: { password: '[REDACTED]' } },
+      after: { identity: { password: '[REDACTED]' } },
+      changes: {
+        identity: { password: { before: '[REDACTED]', after: '[REDACTED]' } },
+      },
+    });
+    for (const secret of [NEW_PASSWORD, body.authorization])
+      expect(JSON.stringify(completed)).not.toContain(secret);
     const stored = await suite.dataSource
       .getRepository(AccountTokenEntity)
       .findOneByOrFail({ id: token.id });

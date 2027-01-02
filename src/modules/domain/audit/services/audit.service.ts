@@ -8,6 +8,15 @@ import {
 } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 
+import { AuditDiffService } from './audit-diff.service';
+import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
+import { UserProfileEntity } from '@/modules/domain/identity/entities/profile.entity';
+import { UserAddressEntity } from '@/modules/domain/identity/entities/address.entity';
+import { UserPhoneEntity } from '@/modules/domain/identity/entities/phone.entity';
+import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
+import { RoleEntity } from '@/modules/domain/identity/entities/role.entity';
+import { AccountStatusEntity } from '@/modules/domain/identity/entities/accountstatus.entity';
+import { ImageEntity } from '@/modules/domain/media/entities/image.entity';
 import { AuditEventEntity } from '../entities/audit-event.entity';
 import { AuditRedactionService, AuditValue } from './audit-redaction.service';
 import {
@@ -45,12 +54,8 @@ export interface RecordAuditInput {
   readonly occurredAt?: Date;
   /** Correlates multiple audit events belonging to one logical operation. */
   readonly operationId?: string;
-  readonly before?: unknown;
-  readonly after?: unknown;
   /** Persist a semantic event even when its redacted snapshots have no changes. */
   readonly meaningfulWithoutChanges?: boolean;
-  /** Retain complete policy-redacted context alongside the separate changes. */
-  readonly includeSnapshotContext?: boolean;
 }
 
 const MACHINE_KEY_PATTERN = /^[a-z][a-z0-9]*(?:[._][a-z0-9]+)*$/;
@@ -62,6 +67,19 @@ const SUBJECT_TYPES: readonly AuditSubjectType[] =
   Object.values(AuditSubjectType);
 const RESOURCE_TYPES: readonly AuditResourceType[] =
   Object.values(AuditResourceType);
+// Only mapped audit resources may reach persistence. In particular, generic
+// JSON payloads on unrelated system entities are not audit snapshots.
+const RESOURCE_ENTITIES = {
+  [AuditResourceType.IDENTITY_USER]: UserEntity,
+  [AuditResourceType.IDENTITY_PROFILE]: UserProfileEntity,
+  [AuditResourceType.IDENTITY_PHONE]: UserPhoneEntity,
+  [AuditResourceType.IDENTITY_ADDRESS]: UserAddressEntity,
+  [AuditResourceType.IDENTITY_IMAGE]: ImageEntity,
+  [AuditResourceType.IDENTITY_SESSION]: UserSessionEntity,
+  [AuditResourceType.IDENTITY_ROLE]: RoleEntity,
+  [AuditResourceType.IDENTITY_ACCOUNT_STATUS]: AccountStatusEntity,
+  [AuditResourceType.MEDIA_IMAGE]: ImageEntity,
+} satisfies Record<AuditResourceType, new () => object>;
 const MAX_JSON_BYTES = 64 * 1024;
 
 @Injectable()
@@ -70,6 +88,7 @@ export class AuditService {
     private readonly repository: AuditRepository,
     private readonly redaction: AuditRedactionService,
     private readonly requestContext: RequestContext,
+    private readonly diffs: AuditDiffService,
   ) {}
 
   public record(
@@ -77,70 +96,57 @@ export class AuditService {
     manager: EntityManager = applicationManager(this.repository.manager),
   ): Promise<AuditEventEntity | null> {
     this.validateBase(input);
-    const hasBefore = Object.prototype.hasOwnProperty.call(input, 'before');
-    const hasAfter = Object.prototype.hasOwnProperty.call(input, 'after');
-
-    if (hasBefore !== hasAfter)
-      throw new BadRequestException(
-        'before and after must be supplied together',
-      );
-
-    if (!hasBefore)
-      return this.persist(
-        input,
-        {
-          before: {},
-          after: { event: input.event },
-          changes: { event: { before: null, after: input.event } },
-        },
-        manager,
-      );
-
-    this.requiredString('resourceType', input.resourceType, 64);
-    if (!this.redaction.hasPolicy(input.resourceType as string))
-      throw new BadRequestException(
-        'resourceType has no registered snapshot policy',
-      );
-
-    this.requiredString('resourceId', input.resourceId, 255);
-    const diff = this.redaction.redactDiff(
-      input.resourceType as string,
-      input.before,
-      input.after,
-    );
-    const left = this.asRecord(
-      input.includeSnapshotContext
-        ? this.redaction.redactSnapshot(
-            input.resourceType as string,
-            input.before,
-          )
-        : diff.before,
-    );
-    const right = this.asRecord(
-      input.includeSnapshotContext
-        ? this.redaction.redactSnapshot(
-            input.resourceType as string,
-            input.after,
-          )
-        : diff.after,
-    );
-    const changes = this.asRecord(diff.changes);
-
-    if (
-      Object.keys(changes).length === 0 &&
-      input.meaningfulWithoutChanges !== true
-    )
-      return Promise.resolve(null);
 
     return this.persist(
       input,
       {
-        before: left,
-        after: right,
-        changes,
+        before: {},
+        after: { event: input.event },
+        changes: { event: { before: null, after: input.event } },
       },
       manager,
     );
+  }
+
+  /** Capture immediately, while the caller still holds the original state. */
+  public capture(before: object | null) {
+    const beforeType = before?.constructor;
+    const finish = this.diffs.captureBefore(before);
+
+    return {
+      record: (
+        after: object | null,
+        input: RecordAuditInput,
+        manager: EntityManager = applicationManager(this.repository.manager),
+      ): Promise<AuditEventEntity | null> => {
+        this.validateBase(input);
+        this.requiredString('resourceType', input.resourceType, 64);
+        this.requiredString('resourceId', input.resourceId, 255);
+        const expected = RESOURCE_ENTITIES[input.resourceType!];
+
+        if (
+          (beforeType && beforeType !== expected) ||
+          (after && after.constructor !== expected) ||
+          (!beforeType && !after)
+        )
+          throw new BadRequestException('Audit entity must match resourceType');
+        const diff = finish(after);
+        const changes = this.asRecord(diff.changes);
+
+        if (!Object.keys(changes).length && !input.meaningfulWithoutChanges)
+          return Promise.resolve(null);
+
+        return this.persist(
+          input,
+          {
+            before: this.asRecord(diff.before),
+            after: this.asRecord(diff.after),
+            changes,
+          },
+          manager,
+        );
+      },
+    };
   }
 
   private async persist(
@@ -235,6 +241,12 @@ export class AuditService {
   private validateBase(input: RecordAuditInput): void {
     if (!input || typeof input !== 'object')
       throw new BadRequestException('audit input is required');
+    if (
+      ['before', 'after', 'changes', 'diff'].some((key) =>
+        Object.hasOwn(input, key),
+      )
+    )
+      throw new BadRequestException('Use capture() to record entity changes');
 
     this.requiredString('event', input.event, 128);
     this.requiredString('domain', input.domain, 64);

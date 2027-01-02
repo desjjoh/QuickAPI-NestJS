@@ -77,7 +77,8 @@ describe('ProfileApiService audit mutations', () => {
       findByIdAndCountry: jest.fn().mockResolvedValue({ id: 'region-1' }),
       manager,
     };
-    const audit = { record: jest.fn().mockResolvedValue({}) };
+    const record = jest.fn().mockResolvedValue({});
+    const audit = { capture: jest.fn(() => ({ record })), record };
     return {
       service: new ProfileApiService(
         userSvc as unknown as UserService,
@@ -130,7 +131,15 @@ describe('ProfileApiService audit mutations', () => {
     });
     expect(userSvc.transaction).not.toHaveBeenCalled();
     expect(audit.record).toHaveBeenCalledTimes(1);
+    expect(audit.capture).toHaveBeenCalledWith(current.profile);
+    expect(audit.capture.mock.invocationCallOrder[0]).toBeLessThan(
+      userSvc.updateUser.mock.invocationCallOrder[0],
+    );
     expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: expect.objectContaining({ first: 'New' }),
+        personal: expect.objectContaining({ dob: '1991-02-03' }),
+      }),
       expect.objectContaining({
         domain: 'identity',
         event: IdentityAuditEvents.PROFILE_PERSONAL_INFORMATION_CHANGED,
@@ -138,20 +147,12 @@ describe('ProfileApiService audit mutations', () => {
         actorId: current.id,
         subjectId: current.id,
         resourceType: 'identity.profile',
-        before: expect.objectContaining({
-          first_name: 'Pat',
-          date_of_birth: '1990-01-01',
-        }),
-        after: expect.objectContaining({
-          first_name: 'New',
-          date_of_birth: '1991-02-03',
-        }),
       }),
       manager,
     );
   });
 
-  it('distinguishes phone creation and supplies explicit safe documents', async () => {
+  it('distinguishes phone creation and captures the phone entity', async () => {
     const current = userFixture();
     const phone = {
       id: 'phone-1',
@@ -173,19 +174,13 @@ describe('ProfileApiService audit mutations', () => {
       phone_national_number: '6135550100',
       phone_e164: '+16135550100',
     });
+    expect(audit.capture).toHaveBeenCalledWith(null);
     expect(audit.record).toHaveBeenCalledWith(
+      phone,
       expect.objectContaining({
         event: IdentityAuditEvents.PROFILE_PHONE_CREATED,
         resourceType: 'identity.phone',
         resourceId: 'phone-1',
-        before: null,
-        after: {
-          id: 'phone-1',
-          country_id: 'country-1',
-          calling_code: '+1',
-          national_number: '6135550100',
-          e164: '+16135550100',
-        },
       }),
       manager,
     );
@@ -208,12 +203,12 @@ describe('ProfileApiService audit mutations', () => {
     await service.removeAddress(current, session);
     expect(userProfileSvc.deleteAddress).toHaveBeenCalledWith(address, manager);
     expect(audit.record).toHaveBeenCalledWith(
+      null,
       expect.objectContaining({
         event: IdentityAuditEvents.PROFILE_ADDRESS_REMOVED,
         subjectId: current.id,
         resourceType: 'identity.address',
         resourceId: 'address-1',
-        after: null,
       }),
       manager,
     );
@@ -268,12 +263,22 @@ describe('ProfileApiService audit mutations', () => {
 
       await update(service, current);
 
+      expect(audit.capture).toHaveBeenCalledWith(
+        expect.objectContaining({
+          region: expect.objectContaining({
+            [field.replace('_id', '')]: expect.objectContaining({
+              id: expect.any(String),
+            }),
+          }),
+        }),
+      );
       expect(audit.record).toHaveBeenCalledWith(
         expect.objectContaining({
-          event,
-          before: expect.objectContaining({ [field]: expect.any(String) }),
-          after: expect.objectContaining({ [field]: value }),
+          region: expect.objectContaining({
+            [field.replace('_id', '')]: expect.objectContaining({ id: value }),
+          }),
         }),
+        expect.objectContaining({ event }),
         manager,
       );
     },
@@ -345,15 +350,15 @@ describe('ProfileApiService audit mutations', () => {
           manager,
           lifecycle,
         );
+      expect(audit.capture).toHaveBeenCalledWith(
+        hasAvatar ? expect.objectContaining({ id: 'avatar-old' }) : null,
+      );
       expect(audit.record).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'avatar-new' }),
         expect.objectContaining({
           event: hasAvatar
             ? IdentityAuditEvents.PROFILE_AVATAR_REPLACED
             : IdentityAuditEvents.PROFILE_AVATAR_ASSIGNED,
-          before: hasAvatar
-            ? expect.objectContaining({ id: 'avatar-old' })
-            : null,
-          after: expect.objectContaining({ id: 'avatar-new' }),
         }),
         manager,
       );
@@ -422,10 +427,11 @@ describe('ProfileApiService audit mutations', () => {
       {},
       manager,
     );
+    expect(audit.capture).toHaveBeenCalledWith(null);
     expect(audit.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: IdentityAuditEvents.PROFILE_ADDRESS_CREATED,
-        before: null,
       }),
       manager,
     );
@@ -449,7 +455,7 @@ describe('ProfileApiService audit mutations', () => {
     expect(userSvc.transaction).not.toHaveBeenCalled();
   });
 
-  it('removes an existing phone and records its safe document', async () => {
+  it('removes an existing phone and records its removal', async () => {
     const base = userFixture();
     const phone = {
       id: 'phone-1',
@@ -469,10 +475,13 @@ describe('ProfileApiService audit mutations', () => {
     await service.removePhone(current, session);
 
     expect(userProfileSvc.deletePhone).toHaveBeenCalledWith(phone, manager);
+    expect(audit.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ id: phone.id }),
+    );
     expect(audit.record).toHaveBeenCalledWith(
+      null,
       expect.objectContaining({
         event: IdentityAuditEvents.PROFILE_PHONE_REMOVED,
-        before: expect.objectContaining({ id: phone.id }),
       }),
       manager,
     );

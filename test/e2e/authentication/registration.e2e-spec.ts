@@ -6,7 +6,7 @@ import { RegistrationTokenEntity } from '@/modules/domain/identity/entities/regi
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
-import { AuditService } from '@/modules/domain/audit/services/audit.service';
+import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import {
   AUDIT_EVENT_MATRIX,
   AuditEventDomain,
@@ -35,7 +35,7 @@ describe('Registration request', () => {
       code: email.verificationCodeFor(challengeId),
     };
     const spy = jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('audit unavailable'));
     const failed = await agent
       .post(`${REGISTRATION_ROOT}/confirm`)
@@ -231,6 +231,30 @@ describe('Registration request', () => {
         subject_id: confirmed.body.user.id as string,
       }),
     ).resolves.toMatchObject({
+      before: {},
+      after: {
+        identity: {
+          email: payload.email.toLowerCase(),
+          password: '[REDACTED]',
+        },
+        profile: {
+          name: {
+            first: payload.first_name,
+            last: payload.last_name,
+            preferred: null,
+          },
+          personal: { dob: payload.dob, gender: payload.gender_id },
+          contact: { phone: null, address: null },
+          region: {
+            country: payload.country_id,
+            timezone: payload.timezone_id,
+          },
+          media: { avatar: null },
+        },
+      },
+      changes: {
+        identity: { before: null, after: { password: '[REDACTED]' } },
+      },
       session_id: issuedSessionId,
       route: `${REGISTRATION_ROOT}/confirm`,
     });

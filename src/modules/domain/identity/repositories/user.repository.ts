@@ -29,23 +29,32 @@ export class UserRepository extends MutableDomainRepository<UserEntity> {
     const sortByStatus = sort === 'status';
     const ordering = { [sortByStatus ? 'status.key' : sort]: order };
 
-    if (sortByStatus) ordering['user.identity.email'] = order;
+    if (sort !== 'user.identity.email') ordering['user.identity.email'] = order;
 
-    return this.getRepository(manager)
+    const query = this.getRepository(manager)
       .createQueryBuilder('user')
-      .leftJoinAndSelect('user.profile', 'profile')
-      .leftJoinAndSelect('user.status', 'status')
-      .leftJoinAndSelect('user.roles', 'roles')
-      .leftJoinAndSelect('roles.permissions', 'permissions')
-      .leftJoinAndSelect('profile.media.avatar', 'avatar')
-      .leftJoinAndSelect('profile.personal.gender', 'gender')
-      .leftJoinAndSelect('profile.region.country', 'profileCountry')
-      .leftJoinAndSelect('profile.region.timezone', 'timezone')
-      .leftJoinAndSelect('profile.contact.phone', 'phone')
-      .leftJoinAndSelect('phone.country', 'phoneCountry')
-      .leftJoinAndSelect('profile.contact.address', 'address')
-      .leftJoinAndSelect('address.region', 'region')
-      .leftJoinAndSelect('address.country', 'addressCountry')
+      .leftJoin('user.profile', 'profile')
+      .leftJoin('user.status', 'status')
+      .leftJoin('user.roles', 'roles')
+      .leftJoin('profile.media.avatar', 'avatar')
+      .select([
+        'user.id',
+        'user.createdAt',
+        'user.administration_version',
+        'user.identity.email',
+        'profile.id',
+        'profile.name.first',
+        'profile.name.last',
+        'status.id',
+        'status.key',
+        'status.label',
+        'roles.id',
+        'roles.key',
+        'roles.label',
+        'roles.protected',
+        'avatar.id',
+        'avatar.storage_key',
+      ])
       .where('status.key != :deletedStatus', {
         deletedStatus: ACCOUNT_STATUS_KEYS.DELETED,
       })
@@ -56,15 +65,54 @@ export class UserRepository extends MutableDomainRepository<UserEntity> {
             { query: `%${search}%` },
           ),
         ),
-      )
-      .addSelect(
+      );
+
+    const {
+      status,
+      role,
+      mfaEnabled,
+      createdFrom,
+      createdTo,
+      lastSignInFrom,
+      lastSignInTo,
+    } = pageOptions;
+
+    if (status?.length)
+      query.andWhere('status.key IN (:...status)', { status });
+    // Filter membership independently so the joined roles still include every assignment.
+    if (role?.length)
+      query.andWhereExists(
+        manager
+          .createQueryBuilder()
+          .from('user_roles', 'membership')
+          .innerJoin(RoleEntity, 'assigned', 'assigned.id = membership.role_id')
+          .where('membership.user_id = user.id')
+          .andWhere('assigned.key IN (:...role)', { role }),
+      );
+    if (mfaEnabled !== undefined)
+      query.andWhere('user.metadata.mfa_enabled = :mfaEnabled', { mfaEnabled });
+    if (createdFrom)
+      query.andWhere('user.createdAt >= :createdFrom', { createdFrom });
+    if (createdTo)
+      query.andWhere('user.createdAt <= :createdTo', { createdTo });
+    if (lastSignInFrom)
+      query.andWhere('user.metadata.last_sign_in >= :lastSignInFrom', {
+        lastSignInFrom,
+      });
+    if (lastSignInTo)
+      query.andWhere('user.metadata.last_sign_in <= :lastSignInTo', {
+        lastSignInTo,
+      });
+
+    // TypeORM's distinct page query needs the sort column in the selection.
+    if (sort === 'fullname')
+      query.addSelect(
         "CONCAT(profile.name.first, ' ', profile.name.last)",
         'fullname',
-      )
-      .orderBy(ordering)
-      .take(take)
-      .skip(skip)
-      .getManyAndCount();
+      );
+    if (sort === 'user.metadata.last_sign_in') query.addSelect(sort);
+
+    return query.orderBy(ordering).take(take).skip(skip).getManyAndCount();
   }
 
   public findAll(manager: EntityManager): Promise<UserEntity[]> {

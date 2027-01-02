@@ -1,3 +1,5 @@
+import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { ApiPlatformAdmin } from '@/common/decorators/platform-admin.decorator';
 import { JwtAuthGuard } from '@/common/guards/jwt.guard';
 import { PermissionsGuard } from '@/common/guards/permission.guard';
@@ -23,6 +25,7 @@ import {
   ApiBearerAuth,
   ApiNotFoundResponse,
   ApiNoContentResponse,
+  ApiForbiddenResponse,
   ApiConflictResponse,
   ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
@@ -59,7 +62,7 @@ export class UserAdministrationController {
   @ApiOperation({
     summary: 'List paginated users',
     description:
-      'Returns paginated user summaries with email, name, avatar URL, roles, status, and the administration version required for deletion. Supports sorting and search.',
+      'Returns paginated user summaries with email, name, avatar URL, roles, status, and the administration version required for deletion. Combine search with status, role, MFA, registration and last sign-in filters. Repeat status or role to match any key in that group.',
   })
   @ApiOkResponse({
     description: 'Paginated user records returned successfully.',
@@ -69,9 +72,10 @@ export class UserAdministrationController {
     PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION].READ_USERS,
   )
   public async getPaginatedUsers(
+    @CurrentUser() actor: UserEntity,
     @Query() pageOptions: UserPaginationOptions,
   ): Promise<UserAdministrationSummaryPageDto> {
-    return this.svc.paginateUsers(pageOptions);
+    return this.svc.paginateUsers(actor, pageOptions);
   }
 
   // GET /:id
@@ -118,6 +122,46 @@ export class UserAdministrationController {
     return this.activity.findForUser(id, query);
   }
 
+  // POST /:id/revoke-sessions
+  @Post(':id/revoke-sessions')
+  @Idempotent('identity.administration.user.revoke_sessions')
+  @Throttle({ default: throttlePolicies.administrationMutation })
+  @ApiOperation({
+    summary: 'Revoke all sessions for a user',
+    description:
+      'Revokes the target account’s active sessions and records the administrative action. The account status and administration version remain unchanged. The action succeeds even if there are no active sessions.',
+  })
+  @ApiForbiddenResponse({
+    description:
+      'The actor lacks session revocation permission or cannot manage this account.',
+  })
+  @ApiConflictResponse({
+    description:
+      'Stale expected_version, changed keyed payload, or overlapping keyed request.',
+  })
+  @ApiUnprocessableEntityResponse({
+    description: 'A valid expected_version and reason_code are required.',
+  })
+  @EntityIdParam
+  @ApiNoContentResponse({
+    description: 'All user sessions revoked successfully.',
+  })
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiNotFoundResponse({
+    description: 'No user account was found for the provided ID.',
+  })
+  @Permissions(
+    PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION]
+      .REVOKE_USER_SESSIONS,
+  )
+  public async revokeUserSessions(
+    @CurrentUser() actor: UserEntity,
+    @Param('id', NanoIdParamPipe) id: string,
+    @Body() dto: UserAdministrationActionDto,
+  ): Promise<void> {
+    return this.svc.revokeUserSessions(actor, id, dto);
+  }
+
   // POST /:id/delete
   @Post(':id/delete')
   @Idempotent('identity.administration.user.delete')
@@ -126,6 +170,10 @@ export class UserAdministrationController {
     summary: 'Delete user',
     description:
       'Sets a user account status to deleted using expected_version and a controlled reason. Historical profile fields and relationships are preserved; email is replaced with an internal tombstone address, and credentials, sessions, contacts, and avatar are removed. Stale actions return 409 before cleanup. Soft deletion, durable avatar cleanup intent, and the success audit share the transaction; identical keyed deletion retries replay the original bodyless 204.',
+  })
+  @ApiForbiddenResponse({
+    description:
+      'The actor lacks deletion permission or cannot manage this account.',
   })
   @ApiConflictResponse({
     description:
@@ -146,9 +194,10 @@ export class UserAdministrationController {
     PERMISSION_MATRIX[PermissionDomain.USER_ADMINISTRATION].DELETE_USERS,
   )
   public async removeUserById(
+    @CurrentUser() actor: UserEntity,
     @Param('id', NanoIdParamPipe) id: string,
     @Body() dto: UserAdministrationActionDto,
   ): Promise<void> {
-    return this.svc.removeUser(id, dto);
+    return this.svc.removeUser(actor, id, dto);
   }
 }

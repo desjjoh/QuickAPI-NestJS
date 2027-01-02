@@ -59,6 +59,20 @@ function setup(rows: AuditEventEntity[] = [], itemCount = rows.length) {
 }
 
 describe('AuditRepository', () => {
+  it('propagates calendar query errors without retrying in UTC', async () => {
+    const { repository, manager } = setup();
+    const failure = new Error('connection failed');
+    const query = jest.fn().mockRejectedValue(failure);
+    await expect(
+      repository.calendarTotals(
+        Object.assign(manager, { query }),
+        'America/Toronto',
+        new Date(),
+      ),
+    ).rejects.toBe(failure);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps audit persistence append-only', () => {
     const repository = Object.create(
       AuditRepository.prototype,
@@ -95,7 +109,7 @@ describe('AuditRepository', () => {
       leftJoin: jest.fn().mockReturnThis(),
       select: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
-      getRawMany: jest.fn().mockResolvedValue(rows),
+      getMany: jest.fn().mockResolvedValue(rows),
     };
     const persistence = {
       createQueryBuilder: jest.fn().mockReturnValue(display),
@@ -106,15 +120,17 @@ describe('AuditRepository', () => {
     ).resolves.toBe(rows);
     expect(manager.getRepository).toHaveBeenCalledWith(UserEntity);
     expect(display.select).toHaveBeenCalledWith([
-      'actor.id AS id',
-      'actor.identity.email AS email',
-      'profile.name.first AS first',
-      'profile.name.last AS last',
-      'profile.name.preferred AS preferred',
-      'status.key AS status_key',
-      'status.label AS status_label',
-      'avatar.id AS avatar_id',
-      'avatar.storage_key AS avatar_key',
+      'actor.id',
+      'actor.identity.email',
+      'profile.id',
+      'profile.name.first',
+      'profile.name.last',
+      'profile.name.preferred',
+      'status.id',
+      'status.key',
+      'status.label',
+      'avatar.id',
+      'avatar.storage_key',
     ]);
     expect(display.where).toHaveBeenCalledWith('actor.id IN (:...ids)', {
       ids: ['actor-1'],

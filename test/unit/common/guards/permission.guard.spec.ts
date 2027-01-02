@@ -228,6 +228,29 @@ describe('PermissionsGuard', () => {
     );
   });
 
+  it('rejects a user whose roles were not loaded', async () => {
+    const reflector = createReflectorMock([ACCOUNT_UPDATE]);
+    const guard = new PermissionsGuard(asReflector(reflector));
+    const context = createExecutionContext({ user: { userEntity: {} } });
+
+    await expect(guard.canActivate(context)).rejects.toThrow(
+      ForbiddenException,
+    );
+  });
+
+  it('allows a matching grant on a later role when the first has no permissions loaded', async () => {
+    const reflector = createReflectorMock([ACCOUNT_UPDATE]);
+    const guard = new PermissionsGuard(asReflector(reflector));
+    const context = createExecutionContext({
+      user: createUserWithRoles([
+        {} as RoleEntity,
+        createRole([ACCOUNT_UPDATE]),
+      ]),
+    });
+
+    await expect(guard.canActivate(context)).resolves.toBe(true);
+  });
+
   it('allows request when user has system-wide permission override', async () => {
     const reflector = createReflectorMock([ACCOUNT_UPDATE]);
     const guard = new PermissionsGuard(asReflector(reflector));

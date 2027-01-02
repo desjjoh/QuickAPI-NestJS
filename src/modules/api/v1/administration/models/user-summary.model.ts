@@ -57,6 +57,12 @@ export class UserAdministrationSummaryDto {
   })
   public readonly version: number;
 
+  @ApiProperty({
+    description:
+      'Whether the current actor passes account protection checks for this user. Each action still requires its own permission.',
+  })
+  public readonly canManage: boolean;
+
   @ApiProperty({ type: UserIdentitySummaryDto })
   public readonly identity: UserIdentitySummaryDto;
 
@@ -69,13 +75,14 @@ export class UserAdministrationSummaryDto {
   @ApiProperty({ type: UserReferenceSummaryDto })
   public readonly status: UserReferenceSummaryDto;
 
-  public constructor(user: UserEntity) {
+  public constructor(user: UserEntity, canManage: boolean) {
     const { first, last } = user.profile.name;
     const { avatar } = user.profile.media;
 
     this.id = user.id;
     this.createdAt = user.createdAt;
     this.version = user.administration_version;
+    this.canManage = canManage;
     this.identity = { email: user.identity.email };
     this.profile = {
       name: { first, last },

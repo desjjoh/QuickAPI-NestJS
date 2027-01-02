@@ -202,6 +202,7 @@ export class RefreshService {
   ): Promise<UserSessionEntity | null> {
     return this.sessionRepo.findOne(manager, {
       where: { id, user: { id: userId } },
+      loadRelationIds: { relations: ['user'], disableMixedMap: true },
       ...(manager.queryRunner?.isTransactionActive
         ? { lock: { mode: 'pessimistic_write' as const } }
         : {}),

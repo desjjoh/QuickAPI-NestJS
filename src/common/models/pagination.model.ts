@@ -10,11 +10,6 @@ import {
   Min,
 } from 'class-validator';
 
-export interface PaginationMetaParameters {
-  readonly pageOptions: PaginationOptions;
-  readonly itemCount: number;
-}
-
 export enum Order {
   ASC = 'ASC',
   DESC = 'DESC',

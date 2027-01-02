@@ -6,7 +6,7 @@ import { AuditIntervalTotalEntity } from './entities/audit-interval-total.entity
 import { AuditEventEntity } from './entities/audit-event.entity';
 import { AuditService } from './services/audit.service';
 import { RequestContextModule } from '@/modules/system/context/context.module';
-import { AuditPolicyRegistry } from './services/audit-policy.registry';
+import { AuditDiffService } from './services/audit-diff.service';
 import { AuditRepository } from './repositories/audit.repository';
 import { AuditQueryService } from './services/audit-query.service';
 
@@ -16,17 +16,12 @@ import { AuditQueryService } from './services/audit-query.service';
     RequestContextModule,
   ],
   providers: [
-    AuditPolicyRegistry,
+    AuditDiffService,
     AuditRedactionService,
     AuditService,
     AuditRepository,
     AuditQueryService,
   ],
-  exports: [
-    AuditPolicyRegistry,
-    AuditRedactionService,
-    AuditService,
-    AuditQueryService,
-  ],
+  exports: [AuditRedactionService, AuditService, AuditQueryService],
 })
 export class AuditModule {}

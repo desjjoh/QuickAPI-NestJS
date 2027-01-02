@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm';
 
+import { logger } from '@/config/logger.config';
 import { AccountStatusSeeder } from '@/modules/domain/identity/seeders/accountstatus.seeder';
 import { GenderSeeder } from '@/modules/domain/identity/seeders/gender.seeder';
 import { PermissionSeeder } from '@/modules/domain/identity/seeders/permission.seeder';
@@ -37,6 +38,21 @@ export async function seedDatabase(
   await dataSource.transaction(async (manager) => {
     for (const group of groups) {
       await new SeederService(manager, group.seeders, group.name).run();
+    }
+
+    // Include retained keys from earlier seeds that profiles may still use.
+    const unsupported = await manager.query<{ zone: string }[]>(
+      `SELECT t.key AS zone FROM timezones t
+       WHERE t.key <> 'UTC'
+         AND CONVERT_TZ(UTC_TIMESTAMP(), '+00:00', t.key) IS NULL
+       ORDER BY t.key`,
+    );
+
+    if (unsupported.length) {
+      logger.warn(
+        { unsupportedTimeZones: unsupported.map(({ zone }) => zone) },
+        `MySQL cannot resolve ${unsupported.length} time zone(s). Audit calendars will use UTC for these zones.`,
+      );
     }
   });
 }
