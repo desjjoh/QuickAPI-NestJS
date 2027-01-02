@@ -50,6 +50,9 @@ export class PasswordResetService {
   ) {}
 
   public async requestPasswordReset(email: string): Promise<void> {
+    // Return the same result for every address when email is unavailable.
+    this.emailSvc.assertAvailable();
+
     const user = await this.userSvc.findByEmail(email);
 
     if (!user) return;

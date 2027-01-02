@@ -20,9 +20,7 @@ export enum AccountManagementPermissions {
 // -- ADMINISTRATION
 // USERS
 export enum UserAdministrationPermissions {
-  CREATE_USERS = 'create_users',
   READ_USERS = 'read_users',
-  UPDATE_USERS = 'update_users',
   DELETE_USERS = 'delete_users',
   REVOKE_USER_SESSIONS = 'revoke_user_sessions',
   READ_ADMINISTRATION_USER_ACTIVITY = 'read_administration_user_activity',

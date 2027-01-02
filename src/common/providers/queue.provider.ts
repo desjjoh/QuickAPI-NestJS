@@ -11,15 +11,15 @@ import { LC } from '../handlers/lifecycle.handler';
 interface QueueEventsProviderOptions {
   queueName: string;
   connection: ConnectionOptions;
-  deadLetterQueueName?: string;
-  deadLetterRetentionSeconds?: number;
-}
-
-export class RedisConnectionLostError extends Error {
-  public constructor(message: string) {
-    super(message);
-    this.name = 'RedisConnectionLostError';
-  }
+  deadLetterQueueName: string;
+  deadLetter: (
+    data: unknown,
+    attemptsMade: number,
+  ) => { data: object; jobId?: string };
+  retention: {
+    removeOnComplete: { age: number };
+    removeOnFail: { age: number };
+  };
 }
 
 @Injectable()
@@ -28,7 +28,7 @@ export class QueueEventsProvider
 {
   private readonly queue: Queue;
   private readonly queueEvents: QueueEvents;
-  private readonly dlq?: Queue;
+  private readonly dlq: Queue;
 
   private shutdownTriggered = false;
 
@@ -38,92 +38,59 @@ export class QueueEventsProvider
     this.queue = new Queue(queueName, { connection });
     this.queueEvents = new QueueEvents(queueName, { connection });
 
-    if (deadLetterQueueName)
-      this.dlq = new Queue(deadLetterQueueName, { connection });
+    this.dlq = new Queue(deadLetterQueueName, { connection });
   }
 
   async onModuleInit(): Promise<void> {
-    const { deadLetterQueueName } = this.options;
+    const { deadLetterQueueName, deadLetter, retention } = this.options;
 
-    this.queue.on('error', (error: Error) => {
-      this.handleRedisFailure(error, 'Queue');
+    this.queue.on('error', () => {
+      this.handleRedisFailure('Queue');
     });
 
-    this.queueEvents.on('error', (error: Error) => {
-      this.handleRedisFailure(error, 'QueueEvents');
+    this.queueEvents.on('error', () => {
+      this.handleRedisFailure('QueueEvents');
     });
 
-    this.dlq?.on('error', (error: Error) => {
-      this.handleRedisFailure(error, 'DeadLetterQueue');
+    this.dlq.on('error', () => {
+      this.handleRedisFailure('DeadLetterQueue');
     });
 
-    this.queueEvents.on('failed', async ({ jobId, failedReason }) => {
-      logger.error(`Job ${jobId} failed: ${failedReason}`);
+    this.queueEvents.on('failed', async ({ jobId }) => {
+      // Event IDs, provider errors and job contents can contain private data.
+      try {
+        const job = await this.queue.getJob(jobId);
 
-      const job = await this.queue.getJob(jobId);
+        if (!job) return;
+        if (job.attemptsMade < (job.opts.attempts ?? 1)) {
+          logger.warn('Queue job failed. Awaiting retry.');
 
-      if (!job) return;
+          return;
+        }
 
-      const maxAttempts = job.opts.attempts ?? 1;
-      const hasAttemptsRemaining = job.attemptsMade < maxAttempts;
+        const failure = deadLetter(job.data, job.attemptsMade);
 
-      if (hasAttemptsRemaining) {
-        logger.warn(
-          `Job ${jobId} failed attempt ${job.attemptsMade}/${maxAttempts}; waiting for retry.`,
-        );
-
-        return;
+        await this.dlq.add(deadLetterQueueName, failure.data, {
+          jobId: failure.jobId,
+          ...retention,
+        });
+        logger.warn('Terminal queue failure forwarded to dead-letter queue.');
+      } catch {
+        logger.error('Failed to forward queue failure to dead-letter queue.');
       }
-
-      if (!this.dlq || !deadLetterQueueName) return;
-
-      const failurePayload = {
-        originalData: job.data,
-        meta: {
-          jobId: job.id,
-          attemptsMade: job.attemptsMade,
-          failedReason,
-          stacktrace: job.stacktrace,
-          timestamp: Date.now(),
-          queueName: this.queue.name,
-        },
-      };
-
-      await this.dlq.add(deadLetterQueueName, failurePayload, {
-        ...(this.options.deadLetterRetentionSeconds
-          ? {
-              jobId: `dead-letter-${jobId}`,
-              removeOnComplete: {
-                age: this.options.deadLetterRetentionSeconds,
-              },
-              removeOnFail: { age: this.options.deadLetterRetentionSeconds },
-            }
-          : {
-              removeOnComplete: false,
-              removeOnFail: false,
-            }),
-      });
-
-      logger.warn(`Job ${jobId} moved to DLQ ${deadLetterQueueName}`);
     });
 
-    this.queueEvents.on('stalled', ({ jobId }) => {
-      logger.warn(`Job ${jobId} stalled.`);
+    this.queueEvents.on('stalled', () => {
+      logger.warn('Queue job stalled.');
     });
 
     await this.queueEvents.waitUntilReady();
   }
 
-  private handleRedisFailure(error: Error, source: string): void {
+  private handleRedisFailure(source: string): void {
     if (this.shutdownTriggered) return;
-
-    const redisError = new RedisConnectionLostError(
-      `Redis connection lost in ${source}. Cause: ${error.message}`,
-    );
-
     this.shutdownTriggered = true;
-    logger.fatal(redisError.message);
-
+    logger.fatal(`Redis connection lost in ${source}.`);
     LC.shutdown();
   }
 
@@ -131,7 +98,7 @@ export class QueueEventsProvider
     await Promise.allSettled([
       this.queue.close(),
       this.queueEvents.close(),
-      this.dlq?.close(),
+      this.dlq.close(),
     ]);
   }
 }

@@ -28,7 +28,7 @@ describe('MfaService', () => {
     consumeMfaCode: jest.fn(),
     revokeActiveTokens: jest.fn(),
   };
-  const emailSvc = { sendEmail: jest.fn() };
+  const emailSvc = { assertAvailable: jest.fn(), sendEmail: jest.fn() };
   let service: MfaService;
   beforeEach(() => {
     jest.clearAllMocks();
@@ -47,6 +47,23 @@ describe('MfaService', () => {
       tokenSvc as never,
       emailSvc as never,
     );
+  });
+
+  it('blocks email MFA sign-in before issuing a challenge when delivery is unavailable', async () => {
+    const unavailable = new Error('Unavailable');
+    settingsRepo.findByUser.mockResolvedValue({
+      enabled: true,
+      primary_method: MfaMethod.EMAIL_OTP,
+    });
+    emailSvc.assertAvailable.mockImplementationOnce(() => {
+      throw unavailable;
+    });
+
+    await expect(service.createSignInChallenge(user as never)).rejects.toBe(
+      unavailable,
+    );
+    expect(tokenSvc.createToken).not.toHaveBeenCalled();
+    expect(emailSvc.sendEmail).not.toHaveBeenCalled();
   });
 
   it('returns null when sign-in MFA is not enabled', async () => {

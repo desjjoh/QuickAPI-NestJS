@@ -49,9 +49,15 @@ export class EmailVerificationService {
     private readonly emailSvc: EmailService,
   ) {}
 
+  public assertAvailable(): void {
+    this.emailSvc.assertAvailable();
+  }
+
   public async sendVerificationEmail(
     user: UserEntity,
   ): Promise<CreatedAccountToken> {
+    this.assertAvailable();
+
     const mfaCode: string = this.generateMfaCode();
     const verification: CreatedAccountToken =
       await this.createVerificationToken(user, null, this.hashMfaCode(mfaCode));
@@ -85,6 +91,8 @@ export class EmailVerificationService {
         'A user with this email address already exists.',
       );
 
+    this.assertAvailable();
+
     const mfaCode: string = this.generateMfaCode();
     const verification: CreatedAccountToken =
       await this.createVerificationToken(
@@ -108,6 +116,8 @@ export class EmailVerificationService {
     email: string,
     metadata: RegistrationTokenMetadata,
   ): Promise<CreatedAccountToken> {
+    this.assertAvailable();
+
     const mfaCode: string = this.generateMfaCode();
     const verification: CreatedAccountToken =
       await this.registrationTokenSvc.createToken({

@@ -37,14 +37,12 @@ describe('EmailService', () => {
       expiresAt,
       metadata: { userId: 'u1', challengeId: 'enable', purpose: 'enable' },
     });
-    expect(enqueueEmail.mock.calls[0][1]).toEqual(expiresAt);
-    expect(enqueueEmail.mock.calls[0][2]).toBe(enqueueEmail.mock.calls[1][2]);
-    expect(enqueueEmail.mock.calls[2][2]).not.toBe(
-      enqueueEmail.mock.calls[1][2],
-    );
+    expect(storeIntent.mock.calls[0][1]).toEqual(expiresAt);
+    expect(storeIntent.mock.calls[0][2]).toBe(storeIntent.mock.calls[1][2]);
+    expect(storeIntent.mock.calls[2][2]).not.toBe(storeIntent.mock.calls[1][2]);
   });
   const get = jest.fn();
-  const enqueueEmail = jest.fn();
+  const storeIntent = jest.fn();
   const compileMock = jest.mocked(compile);
   let service: EmailService;
 
@@ -52,7 +50,10 @@ describe('EmailService', () => {
     jest.clearAllMocks();
     service = new EmailService(
       { get } as unknown as ConfigService,
-      { storeIntent: enqueueEmail } as unknown as EmailOutboxService,
+      {
+        assertAvailable: jest.fn(),
+        storeIntent,
+      } as unknown as EmailOutboxService,
     );
   });
 
@@ -88,8 +89,8 @@ describe('EmailService', () => {
       template: '<p>Hello {{firstName}}</p>',
       data: model,
     });
-    expect(enqueueEmail).toHaveBeenCalledTimes(1);
-    expect(enqueueEmail).toHaveBeenCalledWith(
+    expect(storeIntent).toHaveBeenCalledTimes(1);
+    expect(storeIntent).toHaveBeenCalledWith(
       {
         to: 'ada@example.com',
         subject: 'Welcome!',
@@ -127,7 +128,7 @@ describe('EmailService', () => {
       template: '<p>Reset your password</p>',
       data: undefined,
     });
-    expect(enqueueEmail).toHaveBeenCalledWith(
+    expect(storeIntent).toHaveBeenCalledWith(
       {
         to: 'user@example.com',
         subject: 'Password reset',

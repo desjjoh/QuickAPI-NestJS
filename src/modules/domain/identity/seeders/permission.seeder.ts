@@ -46,19 +46,9 @@ export const PERMISSIONS_SEED: PermissionSeed[] = [
 
   // USER ADMINISTRATION
   {
-    key: String(UserAdministrationPermissions.CREATE_USERS),
-    label: 'Create users',
-    description: 'Allows the creation of new user accounts.',
-  },
-  {
     key: String(UserAdministrationPermissions.READ_USERS),
     label: 'Read users',
     description: 'Allows viewing of user details and lists.',
-  },
-  {
-    key: String(UserAdministrationPermissions.UPDATE_USERS),
-    label: 'Update users',
-    description: 'Allows editing user information and attributes.',
   },
   {
     key: String(UserAdministrationPermissions.DELETE_USERS),

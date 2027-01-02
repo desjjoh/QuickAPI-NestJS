@@ -5,6 +5,8 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { throttlePolicies } from '@/config/throttle-policy.config';
 import { EntityIdParam } from '@/common/decorators/id-param.decorator';
 import { Permissions } from '@/common/decorators/permissions.decorator';
 import { JwtAuthGuard } from '@/common/guards/jwt.guard';
@@ -24,6 +26,7 @@ import { AuditSummaryPageDto } from '@/common/models/audit-summary.model';
 @ApiTags('Audit Administration')
 @ApiBearerAuth('access-token')
 @Controller('audits')
+@Throttle({ default: throttlePolicies.administrationRead })
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 export class AuditAdministrationController {
   public constructor(private readonly service: AuditAdministrationService) {}

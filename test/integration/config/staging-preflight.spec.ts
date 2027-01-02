@@ -50,6 +50,28 @@ describe('staging preflight', () => {
     expect(validateStagingEnv(valid()).DB_SYNC).toBe(false);
   });
 
+  it('permits disabled Postmark without a token or sender in production mode', () => {
+    const config = validateStagingEnv({
+      ...valid(),
+      POSTMARK_ENABLED: 'false',
+      POSTMARK_SERVER_TOKEN: undefined,
+      POSTMARK_FROM_EMAIL: undefined,
+    });
+
+    expect(config.POSTMARK_ENABLED).toBe(false);
+  });
+
+  it('rejects placeholder credentials when Postmark is enabled', () => {
+    rejects(
+      {
+        POSTMARK_ENABLED: 'true',
+        POSTMARK_SERVER_TOKEN: '__PLACEHOLDER__',
+        POSTMARK_FROM_EMAIL: 'sender@example.test',
+      },
+      /POSTMARK_SERVER_TOKEN/,
+    );
+  });
+
   it('parses quoted values and inline comments using dotenv rules', () => {
     expect(
       parseEnvFile(

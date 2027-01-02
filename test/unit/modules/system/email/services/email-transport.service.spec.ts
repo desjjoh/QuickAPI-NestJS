@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import * as postmark from 'postmark';
 
+import { env } from '@/config/environment.config';
 import { EmailJobPayload } from '@/modules/system/email/queues/jobs.types';
 import { EmailTransportService } from '@/modules/system/email/services/email-transport.service';
 
@@ -11,10 +12,32 @@ describe('EmailTransportService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(env, 'POSTMARK_ENABLED', true);
     service = new EmailTransportService(
       { sendEmail } as unknown as postmark.ServerClient,
       { getOrThrow } as unknown as ConfigService,
     );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('rejects disabled delivery even with an injected client and sender', async () => {
+    jest.replaceProperty(env, 'POSTMARK_ENABLED', false);
+    getOrThrow.mockReturnValue('sender@example.com');
+
+    await expect(
+      service.sendCompiledEmail({
+        to: 'recipient@example.com',
+        subject: 'Subject',
+        htmlBody: '<p>Body</p>',
+        messageStream: 'outbound',
+      }),
+    ).rejects.toThrow('Postmark delivery is disabled.');
+
+    expect(getOrThrow).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
   });
 
   it('maps every job payload field to the corresponding Postmark property', async () => {

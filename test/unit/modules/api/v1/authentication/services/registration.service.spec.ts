@@ -44,6 +44,7 @@ describe('RegistrationService', () => {
       hashPassword: jest.fn().mockResolvedValue('hashed'),
     };
     const emailSvc = {
+      assertAvailable: jest.fn(),
       sendRegistrationVerificationEmail: jest
         .fn()
         .mockResolvedValue({ id: 'challenge-1', expires_at: expires }),
@@ -67,6 +68,21 @@ describe('RegistrationService', () => {
       auditSvc,
     };
   };
+
+  it('rejects registration and resend before account lookup when email is unavailable', async () => {
+    const { service, userSvc, emailSvc } = setup();
+    const unavailable = new Error('Unavailable');
+    emailSvc.assertAvailable.mockImplementation(() => {
+      throw unavailable;
+    });
+
+    await expect(service.register(dto)).rejects.toBe(unavailable);
+    await expect(service.resendRegistration(dto.email)).rejects.toBe(
+      unavailable,
+    );
+    expect(userSvc.findByEmail).not.toHaveBeenCalled();
+    expect(emailSvc.sendRegistrationVerificationEmail).not.toHaveBeenCalled();
+  });
 
   it('normalizes email, hashes the password, stores pending metadata, and returns its challenge DTO', async () => {
     const { service, userSvc, credentials, emailSvc, auditSvc } = setup();

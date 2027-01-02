@@ -2,7 +2,7 @@ import type { Response } from 'express';
 
 import {
   getCsrfCookieName,
-  getCsrfCookieOptions,
+  getClearCsrfCookieOptions,
 } from '@/config/cookie.config';
 import { env } from '@/config/environment.config';
 import { minute } from '@/common/constants/milliseconds.constants';
@@ -13,6 +13,20 @@ import { SecurityApiService } from '@/modules/api/v1/security/services/security.
 describe('SecurityApiService', () => {
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  it('preserves HttpOnly and cookie scope when clearing the CSRF cookie', () => {
+    const options = getClearCsrfCookieOptions();
+
+    expect(options).toMatchObject({
+      httpOnly: true,
+      secure: env.COOKIE_SECURE,
+      sameSite: env.COOKIE_SAME_SITE,
+      path: env.COOKIE_PATH,
+      domain: env.COOKIE_DOMAIN,
+    });
+    expect(options).not.toHaveProperty('maxAge');
+    expect(options).not.toHaveProperty('expires');
   });
 
   it('returns csrf issued and expiry times as unix seconds matching configured cookie max age', async () => {
@@ -48,7 +62,10 @@ describe('SecurityApiService', () => {
     expect(res.cookie).toHaveBeenCalledWith(
       getCsrfCookieName(),
       'csrf-secret',
-      getCsrfCookieOptions(),
+      expect.objectContaining({
+        httpOnly: true,
+        maxAge: env.CSRF_COOKIE_MAX_AGE_MINUTES * minute,
+      }),
     );
   });
 });

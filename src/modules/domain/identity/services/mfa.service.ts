@@ -143,6 +143,8 @@ export class MfaService {
     if (method !== MfaMethod.EMAIL_OTP)
       throw new BadRequestException('Unsupported MFA method.');
 
+    this.emailSvc.assertAvailable();
+
     const code = generateVerificationCode();
     const token = await this.accountTokenSvc.createToken(
       {

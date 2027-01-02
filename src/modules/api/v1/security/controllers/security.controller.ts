@@ -18,7 +18,7 @@ export class SecurityApiController {
   @ApiOperation({
     summary: 'Issue CSRF token',
     description:
-      'Generates a CSRF token pair. The server stores a signed secret in an httpOnly cookie and returns a CSRF token for request validation.',
+      'Sets a random secret in an HttpOnly cookie and returns the derived token for the X-CSRF-Token request header.',
   })
   @ApiOkResponse({
     description: 'CSRF token generated successfully.',

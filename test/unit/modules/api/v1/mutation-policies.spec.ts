@@ -1,11 +1,6 @@
-import { RequestMethod, type Type } from '@nestjs/common';
-import {
-  INTERCEPTORS_METADATA,
-  METHOD_METADATA,
-  MODULE_METADATA,
-} from '@nestjs/common/constants';
-import type { Routes } from '@nestjs/core';
-import { ApiV1Module, apiV1Routes } from '@/modules/api/v1/v1.module';
+import { RequestMethod } from '@nestjs/common';
+import { INTERCEPTORS_METADATA } from '@nestjs/common/constants';
+import { v1Handlers } from '../../../../helpers/v1-handlers';
 import { TransactionInterceptor } from '@/common/interceptors/transaction.interceptor';
 import { IdempotencyInterceptor } from '@/common/interceptors/idempotency.interceptor';
 import { SecurityTransactionInterceptor } from '@/common/interceptors/security-transaction.interceptor';
@@ -21,55 +16,13 @@ import {
   SECURITY_OPERATION,
 } from '@/common/constants/request-operation.constants';
 
-function moduleControllers(module: Type<object>): Type<object>[] {
-  return (
-    (Reflect.getMetadata(MODULE_METADATA.CONTROLLERS, module) as
-      | Type<object>[]
-      | undefined) ?? []
-  );
-}
-
-function routedControllers(
-  routes: ReadonlyArray<Routes[number] | Type<object>>,
-): Type<object>[] {
-  return routes.flatMap((route) => {
-    if (typeof route === 'function') return moduleControllers(route);
-
-    return [
-      ...(route.module ? moduleControllers(route.module) : []),
-      ...routedControllers(route.children ?? []),
-    ];
-  });
-}
-
-const controllers = new Set<Type<object>>([
-  ...((Reflect.getMetadata(MODULE_METADATA.CONTROLLERS, ApiV1Module) as
-    | Type<object>[]
-    | undefined) ?? []),
-  ...routedControllers(apiV1Routes),
-]);
-const mutations = [...controllers].flatMap((controller) =>
-  Object.getOwnPropertyNames(controller.prototype).flatMap((name) => {
-    const handler: unknown = Object.getOwnPropertyDescriptor(
-      controller.prototype,
-      name,
-    )?.value;
-
-    if (typeof handler !== 'function') return [];
-    const method = Reflect.getMetadata(METHOD_METADATA, handler) as
-      | RequestMethod
-      | undefined;
-
-    return method !== undefined &&
-      [
-        RequestMethod.POST,
-        RequestMethod.PUT,
-        RequestMethod.PATCH,
-        RequestMethod.DELETE,
-      ].includes(method)
-      ? [{ name: `${controller.name}.${name}`, controller, handler }]
-      : [];
-  }),
+const mutations = v1Handlers.filter(({ method }) =>
+  [
+    RequestMethod.POST,
+    RequestMethod.PUT,
+    RequestMethod.PATCH,
+    RequestMethod.DELETE,
+  ].includes(method),
 );
 
 describe('HTTP mutation policy inventory', () => {

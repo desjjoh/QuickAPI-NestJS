@@ -35,7 +35,7 @@ describe('identity security and delivery (disposable MySQL)', () => {
       queueService,
       transport as never,
     );
-    const processor = new EmailQueueProcessor(transport as never, delivery);
+    const processor = new EmailQueueProcessor(delivery);
     const worker = new Worker<EmailQueuePayload>(
       name,
       (job) => processor.process(job),

@@ -182,9 +182,6 @@ export const EnvSchema = z
 
     ALLOWED_CONTENT_TYPES: arrayFromEnv.pipe(z.array(z.string().min(1)).min(1)),
 
-    RATE_LIMIT_WINDOW_MS: positiveIntegerFromEnv.default(60_000),
-    RATE_LIMIT_MAX: positiveIntegerFromEnv.default(200),
-
     REQUEST_TIMEOUT_MS: positiveIntegerFromEnv.default(5_000),
     REQUEST_BODY_LIMIT_BYTES: positiveIntegerFromEnv.default(1_048_576),
 
@@ -193,7 +190,7 @@ export const EnvSchema = z
     HEADER_MAX_TOTAL_BYTES: positiveIntegerFromEnv.default(8_192),
     HEADER_ALLOW_CHUNKED: booleanFromEnv.default(false),
 
-    GLOBAL_THROTTLE_TTL_MINUTES: positiveIntegerFromEnv.default(60),
+    GLOBAL_THROTTLE_TTL_MINUTES: positiveIntegerFromEnv.default(1),
     GLOBAL_THROTTLE_LIMIT: positiveIntegerFromEnv.default(200),
 
     TRUST_PROXY: z.string().default(''),
@@ -264,7 +261,7 @@ export const EnvSchema = z
     // # ============================================================
 
     POSTMARK_ENABLED: booleanFromEnv.default(false),
-    POSTMARK_SERVER_TOKEN: z.string().min(1).optional(),
+    POSTMARK_SERVER_TOKEN: z.string().trim().min(1).optional(),
     POSTMARK_FROM_EMAIL: z.email().optional(),
     POSTMARK_MESSAGE_STREAM: z
       .enum(['outbound', 'broadcast'])

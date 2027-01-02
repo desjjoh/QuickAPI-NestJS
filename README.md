@@ -1,66 +1,96 @@
 # QuickAPI-NestJS
 
-A production-minded NestJS backend with layered domain services, account security and durable background work.
+QuickAPI-NestJS is the NestJS backend in the QuickAPI family of [QuickReference](https://github.com/desjjoh) projects. It provides account and administration APIs for [QuickFE-Vue3](https://github.com/desjjoh/QuickFE-Vue3) and serves as a reference for coordinating database writes, audit history and external services when requests overlap or fail.
 
-This repository is more than a CRUD starter: it includes transaction-aware auditing, optimistic concurrency, database-backed request idempotency, and recovery paths for email and object storage. Automated checks validate these boundaries; production readiness still depends on the deployment environment and operational ownership.
+## Technology Stack
 
-## What's included
+| Category              | Technologies                           |
+| --------------------- | -------------------------------------- |
+| Language and runtime  | TypeScript, Node.js                    |
+| HTTP and validation   | NestJS, Express, Zod, class-validator  |
+| Persistence           | MySQL, TypeORM                         |
+| Background processing | Redis, BullMQ                          |
+| Media and delivery    | Sharp, Cloudflare R2, Postmark         |
+| Operations            | OpenAPI, Swagger UI, Prometheus        |
+| Testing               | Jest, Supertest, Node.js test runner   |
+| Build and release     | Docker, Docker Compose, GitHub Actions |
 
-- Identity: registration, sign-in, refresh/session management, MFA, password reset, email verification, profiles, and user administration.
-- Shared reference data, permissions, and lean repositories with service-owned mutation workflows.
-- MySQL/TypeORM migrations, Redis/BullMQ workers, email outbox, and durable storage deletion/upload tracking.
-- OpenAPI documentation, structured logging, health/readiness endpoints, opt-in metrics, and production-image CI checks.
+## Features
 
-## Getting started
+- Register accounts, verify email, reset passwords and manage multi-factor authentication (MFA) and sessions.
+- Update profiles, process avatars and load shared reference data.
+- Administer users, revoke sessions and review permission-scoped activity, audit history and aggregate metrics.
+- Reject stale administrative changes, replay eligible mutations and recover pending email and storage work.
+- Probe service readiness and optionally expose HTTP metrics, diagnostics and API documentation.
 
-Use Node.js 22, npm, Docker Engine, and Docker Compose v2.
+## Architecture
 
-Follow [Setup](docs/setup.md) to install dependencies, configure `.env`, start
-MySQL/Redis, apply migrations, seed reference data, and initialize GeoIP before
-starting the API. The required provider settings and local/test environment
-boundaries are documented in [Configuration](docs/configuration.md).
+[API modules](src/modules/api) apply route policies and coordinate [domain services](src/modules/domain). Repositories use the transaction manager supplied by the service. MySQL stores application state, success audits and durable work records. [System modules](src/modules/system) connect workers to Redis and external providers. A committed change can therefore be visible before its email arrives or an obsolete object is removed.
 
-The default local API is `http://localhost:4000`. Swagger at `/docs` is opt-in through `DOCUMENTATION_ENABLED=true`; when enabled it is public unless restricted by your ingress. See [operational access](docs/deployment.md#observability-and-operations).
+QuickAPI enforces per-handler quotas through Redis. The deployment owner configures [aggregate rate limits at ingress](docs/deployment.md#aggregate-rate-limiting). See [Architecture](docs/architecture.md) for request processing and transaction boundaries.
+
+## API Overview
+
+| Responsibility                          | Example request                       |
+| --------------------------------------- | ------------------------------------- |
+| Public reference data                   | `GET /api/v1/public/library/startup`  |
+| Authentication                          | `POST /api/v1/authentication/sign-in` |
+| Cross-site request forgery (CSRF) token | `GET /api/v1/security/csrf`           |
+| Account sessions                        | `GET /api/v1/account/sessions`        |
+| Administration                          | `GET /api/v1/administration/users`    |
+
+Set `DOCUMENTATION_ENABLED=true` and restart for Swagger UI at `/docs` and OpenAPI JSON at `/docs-json`. Restrict access at ingress. The operations credential does not protect these routes.
+
+## Getting Started
+
+Use Node.js 22, npm, Docker Engine, Compose v2 and `tar`. From the repository root, run `npm ci` and copy [.env.example](.env.example) to a new `.env`. Follow [host configuration](docs/configuration.md#host-development) to select development mode, generate secrets and configure R2 and a MaxMind download key. Postmark is disabled by default. [Email-dependent operations](docs/api-contracts.md#email-availability), including registration, require it outside mocked tests.
+
+For a fresh development database, start MySQL and Redis, prepare the schema and reference data, then download GeoLite2 and start the API.
+
+```bash
+docker compose up -d --wait mysql redis
+npm run migration:run
+npm run db:seed
+npm run geoip:update
+npm run start:dev
+```
+
+Open [readiness](http://localhost:4000/ready) and expect HTTP 200 with `ready: true`. See [Setup](docs/setup.md) for troubleshooting and shutdown.
 
 ## Documentation
 
-| Guide                                  | Contents                                                                            |
-| -------------------------------------- | ----------------------------------------------------------------------------------- |
-| [Setup](docs/setup.md)                 | Installation, local infrastructure, migrations, seeding, and development commands   |
-| [Architecture](docs/architecture.md)   | Layer boundaries, transaction ownership, audit invariants, and extension rules      |
-| [Configuration](docs/configuration.md) | Environment sources, validation, providers, and local/test/staging targets          |
-| [Testing](docs/testing.md)             | Test layers, coverage, disposable databases, and CI checks                          |
-| [Security](docs/security.md)           | Identity, permissions, cookies, proxy trust, operational access, and security gates |
-| [Deployment](docs/deployment.md)       | Staging topology, immutable releases, backups, and rollback                         |
-| [Backlog](docs/backlog.md)             | Known limitations and deferred work                                                 |
+| Document                                        | Contents                                                            |
+| ----------------------------------------------- | ------------------------------------------------------------------- |
+| [Setup](docs/setup.md)                          | Local services, migrations, seeding and troubleshooting             |
+| [Architecture](docs/architecture.md)            | Lifecycle, module boundaries and extension rules                    |
+| [Architecture Decisions](docs/adr/README.md)    | Transaction, replay, delivery and rate-limiting decisions           |
+| [Configuration](docs/configuration.md)          | Validation, providers and environment selection                     |
+| [API Contracts](docs/api-contracts.md)          | Client workflows, concurrency and errors                            |
+| [Image Processing](docs/image-processing.md)    | Transform options and resource limits                               |
+| [Reliability and Recovery](docs/reliability.md) | Email, object storage and reconciliation                            |
+| [Security](docs/security.md)                    | Trust boundaries, credentials and dependency policies               |
+| [Testing](docs/testing.md)                      | Test isolation, regression coverage and continuous integration (CI) |
+| [Performance](docs/performance.md)              | Resource limits and measurement procedure                           |
+| [Deployment](docs/deployment.md)                | Release images, staging, backup and rollback                        |
+| [Backlog](docs/backlog.md)                      | Implementation gaps and operational constraints                     |
+| [Contributing](CONTRIBUTING.md)                 | Development conventions and change verification                     |
 
-Specialist guides: [API contracts](docs/api-contracts.md),
-[image processing](docs/image-processing.md), and
-[reliability and recovery](docs/reliability.md).
+## Testing
 
-Configuration keys live in [.env.example](.env.example) and [.env.staging.example](.env.staging.example); validation lives in [src/config](src/config). Commands are defined in [package.json](package.json). These are the source of truth rather than a second environment-variable dump in this README.
+Run these [package scripts](package.json) from the repository root after `npm ci`.
 
-## API overview
+| Command                  | Scope                                                                      |
+| ------------------------ | -------------------------------------------------------------------------- |
+| `npm run check`          | Formatting, lint, types, tooling tests, unit and integration suites, build |
+| `npm run test:cov`       | Jest coverage thresholds for the default suites                            |
+| `npm run test:e2e:local` | End-to-end (E2E) HTTP tests with disposable MySQL and Redis under Docker   |
 
-| Audience                         | Route                    |
-| -------------------------------- | ------------------------ |
-| Administration                   | `/api/v1/administration` |
-| Authentication and registration  | `/api/v1/authentication` |
-| Current account/profile/sessions | `/api/v1/account`        |
-| Account security                 | `/api/v1/security`       |
-| Public startup/reference data    | `/api/v1/public/library` |
+Read [test isolation requirements](docs/testing.md#disposable-e2e-infrastructure) before E2E execution. The suite resets its database and substitutes external providers.
 
-## Quality checks
+## Known Limitations
 
-```bash
-npm run check
-npm run test:cov
-```
-
-See [Testing](docs/testing.md) for E2E/database safety and production-image checks,
-and [Security](docs/security.md#dependency-and-image-security) for audit policies.
-Automated checks do not replace real-provider, backup-restore, or deployment validation.
+The migration baseline requires a fresh schema. Delivery retries can duplicate email, and storage reconciliation covers tracked objects. An intermittent container shutdown timeout remains unresolved. See [Backlog](docs/backlog.md) for operational impact and deferred work.
 
 ## License
 
-[MIT](LICENSE).
+[MIT License](LICENSE)

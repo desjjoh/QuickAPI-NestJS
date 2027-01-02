@@ -1,4 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import {
   createCipheriv,
   createDecipheriv,
@@ -75,15 +80,24 @@ export function openEmail(value: string): EmailJobPayload {
 export class EmailOutboxService {
   public constructor(
     private readonly repository: EmailIntentRepository,
-    private readonly queue: EmailQueueService,
+    @Optional()
+    @Inject(EmailQueueService)
+    private readonly queue: EmailQueueService | undefined,
     private readonly transport: EmailTransportService,
   ) {}
+
+  public assertAvailable(): void {
+    if (!this.queue)
+      throw new ServiceUnavailableException('Email delivery is unavailable.');
+  }
 
   public async storeIntent(
     payload: EmailJobPayload,
     expiresAt = new Date(Date.now() + day),
     scope?: string,
   ): Promise<void> {
+    this.assertAvailable();
+
     await runInTransaction(this.repository.manager, async (manager) => {
       const userId = payload.metadata?.userId;
 
@@ -166,11 +180,16 @@ export class EmailOutboxService {
       state: Not('pending'),
       expires_at: LessThanOrEqual(new Date(Date.now() - day)),
     });
+    // Expiry and erasure must continue even when delivery is disabled.
+    const queue = this.queue;
+
+    if (!queue) return;
+
     await runInTransaction(this.repository.manager, async (manager) => {
       for (const intent of await this.repository.findDue(manager)) {
         try {
           // A late enqueue after timeout is safe: its deterministic job ID is unchanged.
-          await boundedDispatch(this.queue.enqueueDelivery(intent.delivery_id));
+          await boundedDispatch(queue.enqueueDelivery(intent.delivery_id));
           await manager.update(
             EmailIntentEntity,
             { delivery_id: intent.delivery_id },
@@ -189,6 +208,8 @@ export class EmailOutboxService {
   }
 
   public async deliver(id: string): Promise<void> {
+    this.assertAvailable();
+
     await runInTransaction(this.repository.manager, async (manager) => {
       const intent = await this.repository.findForDelivery(manager, id);
 

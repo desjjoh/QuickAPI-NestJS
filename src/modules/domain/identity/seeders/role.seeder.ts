@@ -41,9 +41,7 @@ export const ROLES_SEED: RoleSeed[] = [
     description: 'Administrative access to manage users and retained activity.',
     protected: true,
     permissions: [
-      UserAdministrationPermissions.CREATE_USERS,
       UserAdministrationPermissions.READ_USERS,
-      UserAdministrationPermissions.UPDATE_USERS,
       UserAdministrationPermissions.REVOKE_USER_SESSIONS,
       UserAdministrationPermissions.READ_ADMINISTRATION_USER_ACTIVITY,
       AuditPermissions.SEARCH_AUDIT,

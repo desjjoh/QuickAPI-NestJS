@@ -67,13 +67,6 @@ export class UnprocessableContentError extends AppException {
   }
 }
 
-// 429 Too Many Requests
-export class TooManyRequestsError extends AppException {
-  constructor(message: string = 'Too many requests') {
-    super(429, message);
-  }
-}
-
 // 431 Request Header Fields Too Large
 export class RequestHeaderFieldsTooLargeError extends AppException {
   constructor(message: string = 'Request header fields too large') {

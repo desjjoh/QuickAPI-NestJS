@@ -36,15 +36,24 @@ describe('identity role grants', () => {
     ).toEqual([ROLE_KEYS.ADMINISTRATOR]);
   });
 
+  it.each(['create_users', 'update_users'])(
+    'omits retired permission %s from fresh seeds',
+    (key) => {
+      expect(
+        PERMISSIONS_SEED.map((permission) => permission.key),
+      ).not.toContain(key);
+      for (const role of ROLES_SEED)
+        expect(role.permissions).not.toContain(key);
+    },
+  );
+
   it('grants only the intended permissions to Administrator', () => {
     const administrator = ROLES_SEED.find(
       (role) => role.key === ROLE_KEYS.ADMINISTRATOR,
     );
 
     expect(administrator?.permissions).toEqual([
-      UserAdministrationPermissions.CREATE_USERS,
       UserAdministrationPermissions.READ_USERS,
-      UserAdministrationPermissions.UPDATE_USERS,
       UserAdministrationPermissions.REVOKE_USER_SESSIONS,
       UserAdministrationPermissions.READ_ADMINISTRATION_USER_ACTIVITY,
       AuditPermissions.SEARCH_AUDIT,

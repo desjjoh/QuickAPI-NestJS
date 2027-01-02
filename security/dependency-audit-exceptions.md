@@ -1,4 +1,4 @@
-# Dependency audit policy
+# Dependency Audit Policy
 
 Base CI runs `npm run security:audit` independently of release-image scanning.
 The command audits production dependencies (`npm audit --omit=dev --json
@@ -20,12 +20,12 @@ exception cannot excuse missing audit evidence.
 
 The register is [dependency-audit-exceptions.json](dependency-audit-exceptions.json).
 It starts empty. Entries must identify one exact GHSA advisory, package, and list
-of exact installed versions; no wildcard or version range is accepted. Every
+of exact installed versions. No wildcard or version range is accepted. Every
 entry needs an owner, a justification, and an expiry timestamp at most 30 days
 ahead. Exceptions expire at that exact UTC timestamp. Expired, duplicate,
 malformed, and unused/mismatched exceptions fail the gate.
 
-Example structure (not an approved exception):
+This example illustrates the register format. It grants no exception.
 
 ```json
 {
@@ -39,31 +39,31 @@ Example structure (not an approved exception):
 ```
 
 Keep excepted findings visible. Prefer a compatible dependency fix over an
-exception; changing the register is explicit risk acceptance, never automatic
+exception. Changing the register is explicit risk acceptance, never automatic
 remediation. Re-review before renewal and remove exceptions after remediation.
 
-## Evidence and usage
+## Evidence and Usage
 
 ```bash
 npm run test:security
 npm run security:audit
 ```
 
-These commands also work in PowerShell; no Bash or Docker is required. Tests use
+These commands also work in PowerShell. No Bash or Docker is required. Tests use
 synthetic reports and fake npm results, without network access. The real audit
 uses the configured npm registry, does not install or update dependencies, and
-writes ignored `.release-check/dependency-audit/` evidence:
+writes the following evidence under the ignored `.release-check/dependency-audit/` directory.
 
-- `production-audit.json`: raw production result;
-- `full-audit.json`: raw full-tree result;
-- `result.json`: gate decision, matched exceptions, development-only summary, and errors;
+- `production-audit.json`: raw production result.
+- `full-audit.json`: raw full-tree result.
+- `result.json`: gate decision, matched exceptions, development-only summary, and errors.
 - `summary.md`: readable production/development decision.
 
 CI retains these files and the exception register for 14 days, including failure
 evidence, and connects the audit job to both `Check` and `Staging deployment gate`.
 Audit availability failures block evidence approval even though development-only
 vulnerabilities are nonblocking. A successful audit is time-specific registry
-evidence; it does not establish runtime exploitability or replace image scanning.
+evidence. It does not establish runtime exploitability or replace image scanning.
 
 The existing [container policy](container-vulnerability-exceptions.md) remains a
 separate release-time OS/Node scan that blocks unexcepted critical findings.

@@ -9,17 +9,10 @@ import {
   closeAllTestDataSources,
   resetMutableTables,
 } from './database/test-database';
-import { QueueEventsProvider } from '@/common/providers/queue.provider';
 import { EmailOutboxDispatcher } from '@/modules/system/email/services/email-outbox-dispatcher.service';
 import { StorageCleanupDispatcher } from '@/modules/system/storage-cleanup/services/storage-cleanup-dispatcher.service';
 import { getQueueToken, WorkerHost } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { EmailQueueProcessor } from '@/modules/system/email/processors/email.processor';
-import { EmailDeadLetterQueueProcessor } from '@/modules/system/email/processors/dlq.processor';
-import {
-  EMAIL_QUEUE,
-  EMAIL_DLQ,
-} from '@/modules/system/email/queues/queue.tokens';
 import { StorageCleanupProcessor } from '@/modules/system/storage-cleanup/processors/storage-cleanup.processor';
 import { StorageCleanupDeadLetterProcessor } from '@/modules/system/storage-cleanup/processors/storage-cleanup-dlq.processor';
 import {
@@ -34,13 +27,7 @@ export async function createTestApp(
     imports: [AppModule],
   });
 
-  // Queue delivery is outside the scope of the in-process E2E application.
-  // More importantly, constructing BullMQ's QueueEventsProvider makes a real
-  // Redis connection and deliberately terminates the process if Redis is not
-  // available. E2E runs must remain deterministic (and must never call
-  // process.exit), so replace only the queue event listener while keeping the
-  // rest of the application graph intact.
-  builder = builder.overrideProvider(QueueEventsProvider).useValue({});
+  // Test bootstrap disables Postmark, so only storage queues start here.
   // Outbox delivery is exercised explicitly in its disposable-database suite.
   builder = builder.overrideProvider(EmailOutboxDispatcher).useValue({});
   builder = builder.overrideProvider(StorageCleanupDispatcher).useValue({});
@@ -53,8 +40,6 @@ export async function createTestApp(
 
   await app.init();
   const workers = [
-    EmailQueueProcessor,
-    EmailDeadLetterQueueProcessor,
     StorageCleanupProcessor,
     StorageCleanupDeadLetterProcessor,
   ].map((processor) => app.get<WorkerHost>(processor).worker);
@@ -63,8 +48,8 @@ export async function createTestApp(
   // Redis handshake. Returning early lets fast tests close the application
   // while INFO/script initialization is still running, especially in CI.
   await Promise.all([
-    ...[EMAIL_QUEUE, EMAIL_DLQ, STORAGE_CLEANUP_QUEUE, STORAGE_CLEANUP_DLQ].map(
-      (name) => app.get<Queue>(getQueueToken(name)).waitUntilReady(),
+    ...[STORAGE_CLEANUP_QUEUE, STORAGE_CLEANUP_DLQ].map((name) =>
+      app.get<Queue>(getQueueToken(name)).waitUntilReady(),
     ),
     ...workers.map((worker) => worker.waitUntilReady()),
   ]);

@@ -31,6 +31,30 @@ describe('environment config', () => {
     CRYPTO_SECRET: '45'.repeat(32),
   };
 
+  it('defaults to 200 requests per minute when throttle settings are omitted', () => {
+    const env = parseEnv(
+      createValidEnv({
+        GLOBAL_THROTTLE_TTL_MINUTES: undefined,
+        GLOBAL_THROTTLE_LIMIT: undefined,
+      }),
+    );
+
+    expect(env.GLOBAL_THROTTLE_TTL_MINUTES).toBe(1);
+    expect(env.GLOBAL_THROTTLE_LIMIT).toBe(200);
+  });
+
+  it('respects explicit throttle overrides', () => {
+    const env = parseEnv(
+      createValidEnv({
+        GLOBAL_THROTTLE_TTL_MINUTES: '60',
+        GLOBAL_THROTTLE_LIMIT: '75',
+      }),
+    );
+
+    expect(env.GLOBAL_THROTTLE_TTL_MINUTES).toBe(60);
+    expect(env.GLOBAL_THROTTLE_LIMIT).toBe(75);
+  });
+
   it('parses .env.example as a valid environment', () => {
     const env = parseEnv(
       parse(readFileSync(resolve(process.cwd(), '.env.example'))),
@@ -222,6 +246,26 @@ describe('environment config', () => {
 
     expect(env.STORAGE_DRIVER).toBe('r2');
   });
+
+  it.each([
+    ['POSTMARK_SERVER_TOKEN', undefined],
+    ['POSTMARK_SERVER_TOKEN', '   '],
+    ['POSTMARK_FROM_EMAIL', undefined],
+  ] as const)(
+    'requires %s when Postmark is enabled (value %j)',
+    (key, value) => {
+      expect(() =>
+        parseEnv(
+          createValidEnv({
+            POSTMARK_ENABLED: 'true',
+            POSTMARK_SERVER_TOKEN: 'test-token',
+            POSTMARK_FROM_EMAIL: 'sender@example.test',
+            [key]: value,
+          }),
+        ),
+      ).toThrow(new RegExp(key));
+    },
+  );
 
   it('rejects enabled Postmark and R2 example credentials in production', () => {
     const example = parse(readFileSync(resolve(process.cwd(), '.env.example')));

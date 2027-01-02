@@ -40,6 +40,8 @@ export class RegistrationService {
   ) {}
 
   public async register(dto: RegisterDto): Promise<RegistrationPendingDto> {
+    this.emailSvc.assertAvailable();
+
     const normalizedEmail: string = dto.email.trim().toLowerCase();
     const existingUser: UserEntity | null =
       await this.userSvc.findByEmail(normalizedEmail);
@@ -69,6 +71,8 @@ export class RegistrationService {
   public async resendRegistration(
     email: string,
   ): Promise<RegistrationPendingDto> {
+    this.emailSvc.assertAvailable();
+
     const normalizedEmail: string = email.trim().toLowerCase();
     const existingUser: UserEntity | null =
       await this.userSvc.findByEmail(normalizedEmail);

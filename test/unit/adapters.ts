@@ -1,7 +1,7 @@
 import type { Queue } from 'bullmq';
 import type IORedis from 'ioredis';
 
-import type { EmailJobPayload } from '@/modules/system/email/queues/jobs.types';
+import type { EmailQueuePayload } from '@/modules/system/email/queues/jobs.types';
 import type { EmailQueueService } from '@/modules/system/email/queues/queue.service';
 import type { EmailService } from '@/modules/system/email/services/email.service';
 import type { StorageService } from '@/modules/system/storage/types/storage.types';
@@ -13,19 +13,19 @@ export const mockEmailService = (): MockEmailService => ({
 });
 
 export type MockEmailQueueService = jest.Mocked<
-  Pick<EmailQueueService, 'enqueueEmail'>
+  Pick<EmailQueueService, 'enqueueDelivery'>
 >;
 
 export const mockEmailQueueService = (): MockEmailQueueService => ({
-  enqueueEmail: jest.fn(),
+  enqueueDelivery: jest.fn(),
 });
 
-export type MockBullQueue<TJob = EmailJobPayload> = jest.Mocked<
+export type MockBullQueue<TJob = EmailQueuePayload> = jest.Mocked<
   Pick<Queue<TJob>, 'add' | 'close' | 'getJob' | 'remove'>
 >;
 
 export const mockBullQueue = <
-  TJob = EmailJobPayload,
+  TJob = EmailQueuePayload,
 >(): MockBullQueue<TJob> => ({
   add: jest.fn(),
   close: jest.fn(),

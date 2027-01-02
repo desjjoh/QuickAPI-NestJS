@@ -24,7 +24,7 @@ function actorWith(key: string) {
   });
 }
 
-const admin = actorWith(UserAdministrationPermissions.UPDATE_USERS);
+const admin = actorWith(UserAdministrationPermissions.REVOKE_USER_SESSIONS);
 const manager = actorWith(
   UserAdministrationPermissions.MANAGE_PROTECTED_ACCOUNTS,
 );

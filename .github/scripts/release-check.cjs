@@ -289,46 +289,7 @@ async function hashFile(filename) {
   for await (const chunk of fs.createReadStream(filename)) hash.update(chunk);
   return hash.digest('hex');
 }
-async function scan(
-  archive,
-  output,
-  { scanner = scannerDefault, runner = run } = {},
-) {
-  fs.mkdirSync(output, { recursive: true });
-  const reportPath = path.join(output, 'vulnerabilities.json');
-  if (
-    fs.existsSync(reportPath) ||
-    fs.existsSync(path.join(output, 'gate.json'))
-  )
-    throw new Error(
-      'Use a fresh evidence directory; existing scan evidence cannot be reused',
-    );
-  const candidateInfo = inspectCandidate(archive);
-  const digest = candidateInfo.digest;
-  const archiveHash = await hashFile(archive);
-  runner('docker', ['pull', scanner]);
-  const scannerId = runner(
-    'docker',
-    ['image', 'inspect', '--format', '{{.Id}}', scanner],
-    true,
-  );
-  const cache = path.resolve(
-    process.env.RELEASE_SCAN_CACHE || '.release-check/trivy-cache',
-  );
-  fs.mkdirSync(cache, { recursive: true });
-  const mount = [
-    'run',
-    '--rm',
-    '--mount',
-    `type=bind,source=${output},target=/evidence`,
-    '--mount',
-    `type=bind,source=${cache},target=/root/.cache/trivy`,
-  ];
-  const scannerVersion = runner(
-    'docker',
-    ['run', '--rm', scannerId, '--version'],
-    true,
-  );
+function scanOciLayout(archive, runner, scannerId, scanInput) {
   // Trivy reads Docker tar archives or OCI layout directories, not OCI tar
   // archives. Unpack with the scanner's own tar utility in an isolated container.
   const layout = path.join(
@@ -373,10 +334,81 @@ async function scan(
         .equals(readTarEntry(archive, 'index.json'))
     )
       throw new Error('Extracted OCI index differs from candidate');
+    scanInput(layout);
+  } finally {
+    // Delete only this run's newly created layout, never the input archive.
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+}
+
+// Docker may identify a local image by its manifest or its config. Trivy
+// reports the config digest, so derive it from the single saved runtime.
+function inspectSmokeArchive(archive) {
+  const manifest = JSON.parse(readTarEntry(archive, 'manifest.json'));
+  if (!Array.isArray(manifest) || manifest.length !== 1 || !manifest[0]?.Config)
+    throw new Error('Expected exactly one Docker smoke image');
+  const config = readTarEntry(archive, manifest[0].Config);
+  const imageId = `sha256:${nodeCrypto.createHash('sha256').update(config).digest('hex')}`;
+  return { imageId, digest: imageId };
+}
+
+function scan(archive, output, options) {
+  return scanArchive(archive, output, 'oci', options);
+}
+
+function scanSmoke(archive, output, options) {
+  return scanArchive(archive, output, 'docker', options);
+}
+
+async function scanArchive(
+  archive,
+  output,
+  format,
+  { scanner = scannerDefault, runner = run } = {},
+) {
+  const smoke = format === 'docker';
+  fs.mkdirSync(output, { recursive: true });
+  const reportPath = path.join(output, 'vulnerabilities.json');
+  if (
+    fs.existsSync(reportPath) ||
+    fs.existsSync(path.join(output, 'gate.json'))
+  )
+    throw new Error(
+      'Use a fresh evidence directory; existing scan evidence cannot be reused',
+    );
+  const candidateInfo = smoke
+    ? inspectSmokeArchive(archive)
+    : inspectCandidate(archive);
+  const digest = candidateInfo.digest;
+  const archiveHash = await hashFile(archive);
+  runner('docker', ['pull', scanner]);
+  const scannerId = runner(
+    'docker',
+    ['image', 'inspect', '--format', '{{.Id}}', scanner],
+    true,
+  );
+  const cache = path.resolve(
+    process.env.RELEASE_SCAN_CACHE || '.release-check/trivy-cache',
+  );
+  fs.mkdirSync(cache, { recursive: true });
+  const mount = [
+    'run',
+    '--rm',
+    '--mount',
+    `type=bind,source=${output},target=/evidence`,
+    '--mount',
+    `type=bind,source=${cache},target=/root/.cache/trivy`,
+  ];
+  const scannerVersion = runner(
+    'docker',
+    ['run', '--rm', scannerId, '--version'],
+    true,
+  );
+  const scanInput = (input) => {
     runner('docker', [
       ...mount,
       '--mount',
-      `type=bind,source=${layout},target=/image,readonly`,
+      `type=bind,source=${input},target=/image,readonly`,
       scannerId,
       'image',
       '--input',
@@ -392,9 +424,11 @@ async function scan(
       '--exit-code',
       '0',
     ]);
-  } finally {
-    // Delete only this run's newly created layout, never the input archive.
-    fs.rmSync(target, { recursive: true, force: true });
+  };
+  if (smoke) {
+    scanInput(archive);
+  } else {
+    scanOciLayout(archive, runner, scannerId, scanInput);
   }
   if (archiveHash !== (await hashFile(archive)))
     throw new Error('Release candidate changed during scanning');
@@ -403,16 +437,18 @@ async function scan(
     throw new Error('Scanner report does not identify the candidate runtime');
   const policy = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
   const gate = evaluate(report, policy);
+  if (!smoke) {
+    fs.writeFileSync(
+      path.join(output, 'sbom.spdx.json'),
+      JSON.stringify(candidateInfo.sbom.predicate, null, 2),
+    );
+    fs.writeFileSync(
+      path.join(output, 'provenance.json'),
+      JSON.stringify(candidateInfo.provenance, null, 2),
+    );
+  }
   fs.writeFileSync(
-    path.join(output, 'sbom.spdx.json'),
-    JSON.stringify(candidateInfo.sbom.predicate, null, 2),
-  );
-  fs.writeFileSync(
-    path.join(output, 'provenance.json'),
-    JSON.stringify(candidateInfo.provenance, null, 2),
-  );
-  fs.writeFileSync(
-    path.join(output, 'candidate.json'),
+    path.join(output, smoke ? 'smoke-image.json' : 'candidate.json'),
     JSON.stringify(
       {
         digest,
@@ -450,7 +486,7 @@ async function scan(
   if (process.env.GITHUB_OUTPUT)
     fs.appendFileSync(process.env.GITHUB_OUTPUT, 'sarif=true\n');
   const lines = [
-    '# Release vulnerability gate',
+    smoke ? '# CI image vulnerability gate' : '# Release vulnerability gate',
     '',
     `Candidate: \`${digest}\``,
     '',
@@ -472,11 +508,11 @@ async function scan(
   if (process.env.GITHUB_STEP_SUMMARY)
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
   console.log(
-    `Release gate ${gate.allowed ? 'passed' : 'BLOCKED'}; evidence: ${output}`,
+    `${smoke ? 'CI image' : 'Release'} gate ${gate.allowed ? 'passed' : 'BLOCKED'}; evidence: ${output}`,
   );
   if (!gate.allowed)
     throw new Error(
-      `${gate.blocked.length} unexcepted critical finding(s) block publication`,
+      `${gate.blocked.length} unexcepted critical finding(s) block ${smoke ? 'CI' : 'publication'}`,
     );
   return gate;
 }
@@ -513,6 +549,10 @@ async function verify(archive, output) {
 }
 
 async function main(args) {
+  if (args[0] === 'scan-smoke' && args.length === 3)
+    return scanSmoke(path.resolve(args[1]), path.resolve(args[2]), {
+      scanner: process.env.TRIVY_SCANNER_IMAGE || scannerDefault,
+    });
   if (args[0] === 'scan' && args.length === 3)
     return scan(path.resolve(args[1]), path.resolve(args[2]), {
       scanner: process.env.TRIVY_SCANNER_IMAGE || scannerDefault,
@@ -523,7 +563,7 @@ async function main(args) {
     );
   if (args.length)
     throw new Error(
-      'Usage: release-check.cjs [scan <OCI archive> <fresh evidence directory>]',
+      'Usage: release-check.cjs [(scan <OCI archive> | scan-smoke <Docker archive>) <fresh evidence directory>]',
     );
   const output = path.resolve(
     '.release-check',
@@ -556,6 +596,7 @@ module.exports = {
   candidateDigest,
   inspectCandidate,
   scan,
+  scanSmoke,
   verify,
   main,
 };
