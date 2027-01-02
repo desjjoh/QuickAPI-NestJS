@@ -12,6 +12,7 @@ const {
   candidateDigest,
   inspectCandidate,
   scan,
+  scanSmoke,
   verify,
   main,
 } = require('./release-check.cjs');
@@ -246,6 +247,9 @@ function archiveFixture(
     JSON.stringify({ schemaVersion: 2, manifests: [{ digest }] }),
   );
   entries.push(['index.json', index]);
+  return { archive: writeArchive(directory, entries), digest, index };
+}
+function writeArchive(directory, entries) {
   const tar = [];
   for (const [name, body] of entries) {
     const header = Buffer.alloc(512);
@@ -262,7 +266,7 @@ function archiveFixture(
   tar.push(Buffer.alloc(1024));
   const archive = path.join(directory, 'candidate.tar');
   fs.writeFileSync(archive, Buffer.concat(tar));
-  return { archive, digest, index };
+  return archive;
 }
 function temporary(t) {
   const directory = fs.mkdtempSync(
@@ -288,7 +292,10 @@ function fakeScanner(fixture, output, vulnerabilities = [], failure = null) {
       if (failure) throw new Error(failure);
       fs.writeFileSync(
         path.join(output, 'vulnerabilities.json'),
-        JSON.stringify(report(vulnerabilities)),
+        JSON.stringify(report(vulnerabilities)).replace(
+          imageId,
+          fixture.imageId ?? imageId,
+        ),
       );
     }
     return '';
@@ -521,3 +528,119 @@ nodeTest(
     assert.equal(workflow.includes('--ignore-unfixed'), false);
   },
 );
+
+function smokeFixture(directory, count = 1) {
+  const config = Buffer.from('{"architecture":"amd64","os":"linux"}');
+  const manifest = Array(count).fill({ Config: 'config.json' });
+  return {
+    archive: writeArchive(directory, [
+      ['manifest.json', Buffer.from(JSON.stringify(manifest))],
+      ['config.json', config],
+    ]),
+    imageId: `sha256:${nodeCrypto.createHash('sha256').update(config).digest('hex')}`,
+  };
+}
+
+for (const severity of ['HIGH', 'CRITICAL']) {
+  nodeTest(
+    `smoke scan retains ${severity} findings under the release policy`,
+    async (t) => {
+      const directory = temporary(t);
+      const fixture = smokeFixture(directory);
+      const output = path.join(directory, 'evidence');
+      const { runner, calls } = fakeScanner(fixture, output, [
+        finding(severity),
+      ]);
+      const result = scanSmoke(fixture.archive, output, { runner });
+      if (severity === 'CRITICAL')
+        await assert.rejects(result, /unexcepted critical/);
+      else await result;
+      const read = (name) =>
+        JSON.parse(fs.readFileSync(path.join(output, name), 'utf8'));
+      assert.equal(read('gate.json').allowed, severity === 'HIGH');
+      assert.equal(read('gate.json').findings[0].severity, severity);
+      assert.equal(read('smoke-image.json').digest, fixture.imageId);
+      assert.equal(fs.existsSync(path.join(output, 'candidate.json')), false);
+      assert.ok(
+        calls.some(
+          ([, args]) =>
+            args.includes('--input') &&
+            args.includes(
+              `type=bind,source=${fixture.archive},target=/image,readonly`,
+            ),
+        ),
+      );
+      assert.ok(calls.some(([, args]) => args.includes('convert')));
+      await assert.rejects(
+        scan(fixture.archive, path.join(directory, 'release'), { runner }),
+        /index.json/,
+      );
+    },
+  );
+}
+
+nodeTest(
+  'smoke scanning rejects ambiguous archives, scanner errors and mismatched reports',
+  async (t) => {
+    const directory = temporary(t);
+    const output = path.join(directory, 'evidence');
+    await assert.rejects(
+      scanSmoke(smokeFixture(directory, 2).archive, output),
+      /exactly one Docker/,
+    );
+    const fixture = smokeFixture(directory);
+    await assert.rejects(
+      scanSmoke(
+        fixture.archive,
+        output,
+        fakeScanner(fixture, output, [], 'offline'),
+      ),
+      /offline/,
+    );
+    await assert.rejects(
+      scanSmoke(fixture.archive, output, fakeScanner({}, output)),
+      /does not identify/,
+    );
+    assert.equal(fs.existsSync(path.join(output, 'gate.json')), false);
+  },
+);
+
+nodeTest('both CI gates require the same blocking smoke and scan job', () => {
+  const workflow = fs.readFileSync(
+    path.resolve(__dirname, '../workflows/ci.yml'),
+    'utf8',
+  );
+  const job = (name) =>
+    workflow.split(`\n  ${name}:`)[1].split(/\n {2}[a-z-]+:/)[0];
+  const smoke = job('container-smoke');
+  assert.equal((smoke.match(/docker build /g) ?? []).length, 1);
+  assert.match(
+    smoke,
+    /docker image save --output "\$RUNNER_TEMP\/smoke\.tar" "\$CI_SMOKE_IMAGE_ID"/,
+  );
+  assert.match(
+    smoke,
+    /release-check\.cjs scan-smoke "\$RUNNER_TEMP\/smoke\.tar" "\$evidence"/,
+  );
+  assert.doesNotMatch(smoke, /continue-on-error|npm run test:smoke/);
+  assert.match(
+    smoke,
+    /if: always\(\).*runtime\.outcome[\s\S]+actions\/upload-artifact[\s\S]+smoke-evidence\//,
+  );
+  assert.match(smoke, /bash \.github\/scripts\/ci-smoke\.sh/);
+  assert.match(
+    fs.readFileSync(path.join(__dirname, 'ci-smoke.sh'), 'utf8'),
+    /CI_SMOKE_IMAGE_ID:-quickapi-nestjs:ci/,
+  );
+  for (const [name, variable] of [
+    ['staging-deployment-gate', 'SMOKE'],
+    ['check', 'CONTAINER_SMOKE'],
+  ]) {
+    const gate = job(name);
+    assert.ok(gate.split('runs-on:')[0].includes('container-smoke'));
+    assert.ok(
+      gate.includes(variable + ': ${{ needs.container-smoke.result }}'),
+    );
+    assert.ok(gate.includes(`"$${variable}" = success`));
+  }
+});

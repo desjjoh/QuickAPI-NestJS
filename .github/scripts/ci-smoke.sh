@@ -7,7 +7,7 @@ artifact_dir="${MIGRATION_ARTIFACT_DIR:-migration-artifacts}"
 mkdir -p "$artifact_dir"
 staging_env_created=false
 export SMOKE_IMAGE
-SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' quickapi-nestjs:ci)"
+SMOKE_IMAGE="$(docker image inspect --format '{{.Id}}' "${CI_SMOKE_IMAGE_ID:-quickapi-nestjs:ci}")"
 runtime_user="$(docker image inspect --format '{{.Config.User}}' "$SMOKE_IMAGE")"
 [[ -n "$runtime_user" && "$runtime_user" != root && "$runtime_user" != 0 ]] || {
   echo "production image must configure a non-root runtime user" >&2
@@ -23,7 +23,7 @@ cleanup() {
 capture() {
   mkdir -p smoke-logs
   for service in api seed migration redis mysql geoip-init preflight; do
-    "${compose[@]}" logs --no-color "$service" >"smoke-logs/$service.log" 2>&1 || true
+    "${compose[@]}" logs --timestamps --no-color "$service" >"smoke-logs/$service.log" 2>&1 || true
   done
 }
 trap 'status=$?; if (( status != 0 )); then capture; fi; cleanup; exit "$status"' EXIT
@@ -155,8 +155,61 @@ echo "::group::Smoke: graceful API shutdown"
 # A baseline revert drops every application table. Complete real API cleanup
 # before testing rollback so workers cannot query a schema being dismantled.
 api_id="$("${compose[@]}" ps --quiet api)"
+mkdir -p smoke-logs
+shutdown_log=smoke-logs/shutdown.log
+
+# Capture before teardown. Bound every probe and keep the original wait status.
+shutdown_evidence() {
+  printf 'observed=%s wait_status=%s\n' "$(date -u +%FT%T.%3NZ)" "$1"
+  timeout 4 docker inspect --format 'api={{.State.Status}} running={{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} started={{.State.StartedAt}} finished={{.State.FinishedAt}}' "$api_id" || echo 'api=unavailable'
+  timeout 5 docker logs --timestamps "$api_id" >smoke-logs/shutdown-api.log 2>&1 || echo 'api_logs=unavailable'
+  if timeout 4 "${compose[@]}" exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u"$MYSQL_USER" -D "$MYSQL_DATABASE" -e "SELECT 1"' >/dev/null 2>&1; then
+    echo 'mysql=ok'
+  else
+    echo 'mysql=failed_or_unavailable'
+  fi
+  if timeout 4 "${compose[@]}" exec -T redis sh -ec 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -qx PONG' >/dev/null 2>&1; then
+    echo 'redis=ok'
+  else
+    echo 'redis=failed_or_unavailable'
+  fi
+}
+
+# Optional local reproduction. The default CI path sends TERM immediately.
+scenario=${SMOKE_SHUTDOWN_SCENARIO:-standard}
+traffic_pid=
+case "$scenario" in
+  standard) ;;
+  idle) sleep 6 ;;
+  traffic)
+    (
+      end=$((SECONDS + 3))
+      while (( SECONDS < end )); do
+        curl --silent --fail --max-time 1 --output /dev/null http://127.0.0.1:4000/ready || break
+        sleep 0.02
+      done
+    ) &
+    traffic_pid=$!
+    sleep 0.1
+    ;;
+  *) echo 'Expected standard, idle or traffic shutdown scenario' >&2; exit 1 ;;
+esac
+printf 'scenario=%s signal=SIGTERM sent=%s image=%s container=%s\n' "$scenario" "$(date -u +%FT%T.%3NZ)" "$SMOKE_IMAGE" "$api_id" >"$shutdown_log"
 docker kill --signal TERM "$api_id" >/dev/null
-timeout 25 sh -c 'while docker inspect --format="{{.State.Running}}" "$1" 2>/dev/null | grep -q true; do sleep 1; done' _ "$api_id"
+wait_status=0
+timeout 25 sh -ec '
+  while true; do
+    state=$(docker inspect --format="{{.State.Status}}" "$1")
+    case "$state" in
+      exited) exit 0 ;;
+      running) sleep 1 ;;
+      *) exit 1 ;;
+    esac
+  done
+' _ "$api_id" || wait_status=$?
+shutdown_evidence "$wait_status" >>"$shutdown_log" || true
+if [[ -n "$traffic_pid" ]]; then wait "$traffic_pid" || true; fi
+if (( wait_status != 0 )); then exit "$wait_status"; fi
 [[ "$(docker inspect --format '{{.State.ExitCode}}' "$api_id")" == 0 ]]
 echo "::endgroup::"
 

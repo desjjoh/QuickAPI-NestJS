@@ -81,7 +81,10 @@ services:
       migration:
         condition: service_completed_successfully
     ports: ['127.0.0.1:4000:4000']
-    volumes: [geoip:/app/data/geoip:ro]
+    command: [node, --require, /app/shutdown-trace.cjs, dist/main.js]
+    volumes:
+      - geoip:/app/data/geoip:ro
+      - ./scripts/shutdown-trace.cjs:/app/shutdown-trace.cjs:ro
     stop_grace_period: 20s
     networks: [smoke]
 

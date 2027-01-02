@@ -45,7 +45,7 @@ export function getCsrfCookieName(): string {
 export function getCsrfCookieOptions(): CookieOptions {
   return {
     ...getBaseCookieOptions(),
-    httpOnly: false,
+    httpOnly: true,
     maxAge: env.CSRF_COOKIE_MAX_AGE_MINUTES * minute,
   };
 }

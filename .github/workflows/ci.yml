@@ -25,8 +25,6 @@ env:
   COOKIE_SECURE: 'false'
   COOKIE_SAME_SITE: strict
   COOKIE_PATH: /
-  RATE_LIMIT_WINDOW_MS: '60000'
-  RATE_LIMIT_MAX: '200'
   REQUEST_TIMEOUT_MS: '5000'
   REQUEST_BODY_LIMIT_BYTES: '1048576'
   HEADER_MAX_COUNT: '100'
@@ -337,16 +335,46 @@ jobs:
     name: Production topology smoke test
     needs: [type-checking, migration-validation, e2e-tests]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Exercise the staging production topology
-        run: npm run test:smoke
-      - name: Upload topology logs on failure
-        if: failure()
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - name: Build the production image once for scanning and smoke tests
+        id: runtime
+        run: |
+          docker build --provenance=false --tag quickapi-nestjs:ci .
+          image="$(docker image inspect --format '{{.Id}}' quickapi-nestjs:ci)"
+          [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "CI_SMOKE_IMAGE_ID=$image" >> "$GITHUB_ENV"
+      - name: Scan the smoke image with the release vulnerability policy
+        timeout-minutes: 10
+        shell: bash
+        env:
+          RELEASE_SCAN_CACHE: ${{ runner.temp }}/trivy-cache
+        run: |
+          evidence="$RUNNER_TEMP/smoke-evidence"
+          mkdir -p "$evidence"
+          exec > >(tee "$evidence/scan.log") 2>&1
+          cp security/container-vulnerability-exceptions.json "$evidence/"
+          echo "Smoke image $CI_SMOKE_IMAGE_ID"
+          docker image save --output "$RUNNER_TEMP/smoke.tar" "$CI_SMOKE_IMAGE_ID"
+          node .github/scripts/release-check.cjs scan-smoke "$RUNNER_TEMP/smoke.tar" "$evidence"
+      - name: Retain image findings and scanner diagnostics
+        if: always() && steps.runtime.outcome == 'success'
         uses: actions/upload-artifact@v6
         with:
-          name: production-smoke-failure-logs
+          name: smoke-image-security-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/smoke-evidence/
+          if-no-files-found: error
+      - name: Exercise the staging production topology
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: bash .github/scripts/ci-smoke.sh
+      - name: Retain topology and shutdown evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: production-smoke-logs-${{ github.run_attempt }}
           path: smoke-logs/
           if-no-files-found: warn
 
@@ -360,7 +388,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require migration validation and every E2E shard
+      - name: Require migrations, E2E, smoke, image scanning and dependency security
         env:
           MIGRATIONS: ${{ needs.migration-validation.result }}
           E2E: ${{ needs.e2e-tests.result }}

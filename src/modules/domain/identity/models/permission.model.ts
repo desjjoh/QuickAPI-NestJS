@@ -14,21 +14,21 @@ export class PermissionDto {
   public readonly id: string;
 
   @ApiProperty({
-    example: 'create_users',
+    example: 'read_users',
     description:
       'Stable permission key used by the application to authorize access to a specific action or capability.',
   })
   public readonly key: string;
 
   @ApiProperty({
-    example: 'Create users',
+    example: 'Read users',
     description:
       'Human-readable permission name displayed in admin interfaces.',
   })
   public readonly label: string;
 
   @ApiPropertyOptional({
-    example: 'Allows the user to create other users.',
+    example: 'Allows viewing of user details and lists.',
     description:
       'Optional explanation of what the permission allows within the application.',
     nullable: true,

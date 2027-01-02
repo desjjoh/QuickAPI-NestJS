@@ -32,7 +32,7 @@ describe('EmailVerificationService', () => {
     incrementTokenVersion: jest.fn(),
     createUser: jest.fn(),
   };
-  const emailSvc = { sendEmail: jest.fn() };
+  const emailSvc = { assertAvailable: jest.fn(), sendEmail: jest.fn() };
 
   let service: EmailVerificationService;
 
@@ -71,6 +71,19 @@ describe('EmailVerificationService', () => {
       userSvc as never,
       emailSvc as never,
     );
+  });
+
+  it('does not issue a verification token when delivery is unavailable', async () => {
+    const unavailable = new Error('Unavailable');
+    emailSvc.assertAvailable.mockImplementationOnce(() => {
+      throw unavailable;
+    });
+
+    await expect(service.sendVerificationEmail(user as never)).rejects.toBe(
+      unavailable,
+    );
+    expect(accountTokens.createToken).not.toHaveBeenCalled();
+    expect(emailSvc.sendEmail).not.toHaveBeenCalled();
   });
 
   it('sends initial verification while storing only the MFA hash', async () => {

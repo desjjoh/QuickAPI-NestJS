@@ -11,7 +11,8 @@ import { EmailTransportService } from './services/email-transport.service';
 import { QueueEventsProvider } from '@/common/providers/queue.provider';
 import { EmailDeadLetterQueueProcessor } from './processors/dlq.processor';
 import { EmailQueueService } from './queues/queue.service';
-import { EMAIL_QUEUE, EMAIL_DLQ } from './queues/queue.tokens';
+import { emailDeadLetter } from './queues/jobs.types';
+import { EMAIL_QUEUE, EMAIL_DLQ, EMAIL_RETENTION } from './queues/queue.tokens';
 import { env } from '@/config/environment.config';
 
 import { BullBoardModule } from '@bull-board/nestjs';
@@ -23,22 +24,73 @@ import { EmailIntentRepository } from './repositories/email-intent.repository';
 import { EmailOutboxService } from './services/email-outbox.service';
 import { EmailOutboxDispatcher } from './services/email-outbox-dispatcher.service';
 
-const bullBoardImports = env.BULL_BOARD_ENABLED
+// Storage cleanup also uses the shared BullMQ connection and dashboard.
+const dashboard = env.BULL_BOARD_ENABLED
   ? [
       BullBoardModule.forRoot({
         route: env.BULL_BOARD_ROUTE,
         adapter: ExpressAdapter,
       }),
-      BullBoardModule.forFeature(
+    ]
+  : [];
+
+const emailQueues = env.POSTMARK_ENABLED
+  ? [
+      BullModule.registerQueue(
         {
           name: EMAIL_QUEUE,
-          adapter: BullMQAdapter,
+          defaultJobOptions: {
+            attempts: 3,
+            backoff: {
+              type: 'exponential',
+              delay: 1000,
+            },
+            ...EMAIL_RETENTION,
+          },
         },
         {
           name: EMAIL_DLQ,
-          adapter: BullMQAdapter,
+          defaultJobOptions: {
+            attempts: 1,
+            ...EMAIL_RETENTION,
+          },
         },
       ),
+      ...(env.BULL_BOARD_ENABLED
+        ? [
+            BullBoardModule.forFeature(
+              {
+                name: EMAIL_QUEUE,
+                adapter: BullMQAdapter,
+              },
+              {
+                name: EMAIL_DLQ,
+                adapter: BullMQAdapter,
+              },
+            ),
+          ]
+        : []),
+    ]
+  : [];
+
+const deliveryProviders = env.POSTMARK_ENABLED
+  ? [
+      postmarkProvider,
+      EmailQueueService,
+      EmailQueueProcessor,
+      EmailDeadLetterQueueProcessor,
+
+      {
+        provide: QueueEventsProvider,
+        useFactory: () =>
+          new QueueEventsProvider({
+            queueName: EMAIL_QUEUE,
+            connection: redisConnection,
+            deadLetterQueueName: EMAIL_DLQ,
+            deadLetter: emailDeadLetter,
+            retention: EMAIL_RETENTION,
+          }),
+      },
     ]
   : [];
 
@@ -46,56 +98,17 @@ const bullBoardImports = env.BULL_BOARD_ENABLED
   imports: [
     ConfigModule,
     TypeOrmModule.forFeature([EmailIntentEntity]),
-    BullModule.forRoot({
-      connection: redisConnection,
-    }),
-    BullModule.registerQueue(
-      {
-        name: EMAIL_QUEUE,
-        defaultJobOptions: {
-          attempts: 3,
-          backoff: {
-            type: 'exponential',
-            delay: 1000,
-          },
-          removeOnComplete: false,
-          removeOnFail: false,
-        },
-      },
-      {
-        name: EMAIL_DLQ,
-        defaultJobOptions: {
-          attempts: 1,
-          removeOnComplete: false,
-          removeOnFail: false,
-        },
-      },
-    ),
-    ...bullBoardImports,
+    BullModule.forRoot({ connection: redisConnection }),
+    ...dashboard,
+    ...emailQueues,
   ],
   providers: [
-    postmarkProvider,
-
     EmailService,
     EmailTransportService,
-    EmailQueueService,
     EmailIntentRepository,
     EmailOutboxService,
     EmailOutboxDispatcher,
-
-    EmailQueueProcessor,
-    EmailDeadLetterQueueProcessor,
-
-    {
-      provide: QueueEventsProvider,
-      useFactory: () =>
-        new QueueEventsProvider({
-          queueName: EMAIL_QUEUE,
-          connection: redisConnection,
-          deadLetterQueueName: EMAIL_DLQ,
-          deadLetterRetentionSeconds: 86400,
-        }),
-    },
+    ...deliveryProviders,
   ],
   exports: [EmailService, EmailOutboxService],
 })

@@ -51,6 +51,23 @@ function cookieValue(response: request.Response, name: string): string {
 }
 
 describe('Authentication and session lifecycle', () => {
+  it('sets an HttpOnly CSRF cookie and returns only the derived token and timestamps', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/security/csrf')
+      .expect(200);
+    const cookie = cookies(response).find((value) =>
+      value.startsWith(`${CSRF_COOKIE}=`),
+    );
+
+    expect(cookie).toMatch(/;\s*HttpOnly(?:;|$)/i);
+    expect(response.body).toEqual({
+      token: expect.any(String),
+      iat: expect.any(Number),
+      exp: expect.any(Number),
+    });
+    expect(response.body.token).not.toBe(cookieValue(response, CSRF_COOKIE));
+  });
+
   it('allows only one concurrent rotation of the same refresh credential', async () => {
     await createUser();
     const agent = request.agent(app.getHttpServer());

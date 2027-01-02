@@ -21,7 +21,7 @@ describe('PasswordResetService', () => {
     authorizeMfaCode: jest.fn(),
     consumeToken: jest.fn(),
   };
-  const emailSvc = { sendEmail: jest.fn() };
+  const emailSvc = { assertAvailable: jest.fn(), sendEmail: jest.fn() };
   const refreshSvc = { revokeAllSessions: jest.fn() };
   const userSvc = {
     findByEmail: jest.fn(),
@@ -57,6 +57,19 @@ describe('PasswordResetService', () => {
       refreshSvc as never,
       auditSvc as never,
     );
+  });
+
+  it('rejects disabled reset requests before looking up the address', async () => {
+    const unavailable = new Error('Unavailable');
+    emailSvc.assertAvailable.mockImplementationOnce(() => {
+      throw unavailable;
+    });
+
+    await expect(service.requestPasswordReset('user@test.dev')).rejects.toBe(
+      unavailable,
+    );
+    expect(userSvc.findByEmail).not.toHaveBeenCalled();
+    expect(tokenSvc.createToken).not.toHaveBeenCalled();
   });
 
   it('requests a reset with a hashed six-digit code and emails only the plaintext boundary value', async () => {

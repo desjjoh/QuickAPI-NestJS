@@ -1,37 +1,39 @@
 import { Job } from 'bullmq';
-import { EmailDeadLetterPayload } from '@/modules/system/email/queues/jobs.types';
+import { logger } from '@/config/logger.config';
 import { EmailDeadLetterQueueProcessor } from '@/modules/system/email/processors/dlq.processor';
+import { emailDeadLetter } from '@/modules/system/email/queues/jobs.types';
+jest.mock('@/config/logger.config', () => ({
+  logger: { info: jest.fn(), error: jest.fn() },
+}));
 
 describe('EmailDeadLetterQueueProcessor', () => {
-  it('accepts a complete dead-letter envelope', async () => {
-    const data: EmailDeadLetterPayload = {
-      originalData: {
-        to: 'u@example.com',
-        subject: 'Hi',
-        htmlBody: 'x',
-        messageStream: 'outbound',
-      },
-      meta: {
-        jobId: '1',
-        attemptsMade: 3,
-        failedReason: 'failed',
-        stacktrace: [],
-        timestamp: 1,
-        queueName: 'email-queue',
-      },
-    };
-
-    await expect(
-      new EmailDeadLetterQueueProcessor().process({
-        id: 'dlq-1',
-        data,
-      } as Job<EmailDeadLetterPayload>),
-    ).resolves.toBeUndefined();
+  const processor = new EmailDeadLetterQueueProcessor();
+  const deliveryId = '01234567-89ab-4cde-8fab-0123456789ab';
+  const valid = emailDeadLetter({ deliveryId }, 3).data;
+  const malformed = emailDeadLetter({}, 3).data;
+  beforeEach(() => jest.clearAllMocks());
+  it.each([valid, malformed])('logs validated fields only', async (data) => {
+    await processor.process({ id: 'private@example.test', data } as Job);
+    expect(logger.info).toHaveBeenCalledWith(
+      data,
+      'Email dead letter received.',
+    );
   });
-
-  it('rejects malformed dead-letter jobs', async () => {
-    await expect(
-      new EmailDeadLetterQueueProcessor().process({ data: {} } as Job),
-    ).rejects.toThrow('Malformed email dead-letter job payload.');
+  it.each([
+    {},
+    {
+      originalData: { to: 'private@example.test' },
+      meta: { failedReason: '123456', stacktrace: [] },
+    },
+    { ...valid, stacktrace: ['secret'] },
+    { ...valid, reasonCode: 'private@example.test' },
+    { ...valid, deliveryId: 'invalid' },
+    { ...malformed, deliveryId },
+    { ...valid, attemptsMade: -1 },
+  ])('rejects unsafe envelopes without logging them', async (data) => {
+    await expect(processor.process({ data } as Job)).rejects.toThrow(
+      'Malformed email dead-letter job payload.',
+    );
+    expect(logger.info).not.toHaveBeenCalled();
   });
 });

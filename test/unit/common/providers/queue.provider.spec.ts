@@ -28,103 +28,114 @@ jest.mock('bullmq', () => ({ Queue: MockQueue, QueueEvents: MockQueueEvents }));
 
 import { QueueEventsProvider } from '@/common/providers/queue.provider';
 
+import { logger } from '@/config/logger.config';
+import { LC } from '@/common/handlers/lifecycle.handler';
+import { emailDeadLetter } from '@/modules/system/email/queues/jobs.types';
+import { EMAIL_RETENTION } from '@/modules/system/email/queues/queue.tokens';
+
+jest.mock('@/config/logger.config', () => ({
+  logger: { error: jest.fn(), warn: jest.fn(), fatal: jest.fn() },
+}));
+jest.mock('@/common/handlers/lifecycle.handler', () => ({
+  LC: { shutdown: jest.fn() },
+}));
+
 describe('QueueEventsProvider email retry and DLQ routing', () => {
-  it('bounds retention and deduplicates repeated terminal failures when configured', async () => {
-    const provider = new QueueEventsProvider({
-      queueName: 'email-queue',
-      connection: {},
-      deadLetterQueueName: 'email-dlq',
-      deadLetterRetentionSeconds: 86400,
-    });
-    await provider.onModuleInit();
-    queueInstances[0].getJob.mockResolvedValue({
-      id: 'email-stable-id',
-      data: { deliveryId: 'stable-id' },
-      opts: { attempts: 3 },
-      attemptsMade: 3,
-      stacktrace: [],
-    });
-    const failed = eventInstances[0].handlers.get('failed')!;
-    await failed({
-      jobId: 'email-stable-id',
-      failedReason: 'Email delivery failed',
-    });
-    await failed({
-      jobId: 'email-stable-id',
-      failedReason: 'Email delivery failed',
-    });
-    expect(queueInstances[1].add).toHaveBeenLastCalledWith(
-      'email-dlq',
-      expect.objectContaining({ originalData: { deliveryId: 'stable-id' } }),
-      {
-        jobId: 'dead-letter-email-stable-id',
-        removeOnComplete: { age: 86400 },
-        removeOnFail: { age: 86400 },
-      },
-    );
-  });
-  beforeEach(() => {
+  const deliveryId = 'b911cab4-3a81-41ba-8fbb-dba1883acc17';
+  const secret = 'person@example.test code=OTP_SECRET';
+  const event = { jobId: secret, failedReason: secret };
+  const job = {
+    data: { deliveryId },
+    opts: { attempts: 3 },
+    attemptsMade: 3,
+    stacktrace: [secret],
+    id: secret,
+  };
+  let provider: QueueEventsProvider;
+  const failed = () => eventInstances[0].handlers.get('failed')!(event);
+  beforeEach(async () => {
+    jest.clearAllMocks();
     queueInstances.length = 0;
     eventInstances.length = 0;
-  });
-  it('waits while attempts remain, then routes the terminal failure to the DLQ', async () => {
-    const provider = new QueueEventsProvider({
+    provider = new QueueEventsProvider({
       queueName: 'email-queue',
       connection: {},
       deadLetterQueueName: 'email-dlq',
+      deadLetter: emailDeadLetter,
+      retention: EMAIL_RETENTION,
     });
     await provider.onModuleInit();
-    const source = queueInstances[0];
-    const dlq = queueInstances[1];
-    const failed = eventInstances[0].handlers.get('failed')!;
-    source.getJob.mockResolvedValueOnce({
-      id: '7',
-      data: { to: 'u@example.com' },
-      opts: { attempts: 3 },
-      attemptsMade: 2,
-      stacktrace: ['temporary'],
-    });
-    await failed({ jobId: '7', failedReason: 'temporary' });
+  });
+  afterEach(() => {
+    for (const fn of [
+      logger.error,
+      logger.warn,
+      logger.fatal,
+      queueInstances[1].add,
+    ])
+      expect(JSON.stringify((fn as jest.Mock).mock.calls)).not.toMatch(
+        /person@example|OTP_SECRET/,
+      );
+  });
+  it('waits for exhaustion and deduplicates validated delivery failures', async () => {
+    const [source, dlq] = queueInstances;
+    source.getJob
+      .mockResolvedValueOnce({ ...job, attemptsMade: 2 })
+      .mockResolvedValue(job);
+    await failed();
     expect(dlq.add).not.toHaveBeenCalled();
-    source.getJob.mockResolvedValueOnce({
-      id: '7',
-      data: { to: 'u@example.com' },
-      opts: { attempts: 3 },
-      attemptsMade: 3,
-      stacktrace: ['terminal'],
+    await failed();
+    await failed();
+    expect(dlq.add).toHaveBeenCalledTimes(2);
+    for (const call of dlq.add.mock.calls)
+      expect(call).toEqual([
+        'email-dlq',
+        {
+          deliveryId,
+          reasonCode: 'EMAIL_DELIVERY_FAILED',
+          attemptsMade: 3,
+          timestamp: expect.any(Number),
+        },
+        {
+          jobId: `dead-letter-email-${deliveryId}`,
+          removeOnComplete: { age: 86400 },
+          removeOnFail: { age: 86400 },
+        },
+      ]);
+  });
+  it('never forwards legacy or mixed payloads, raw IDs or exceptions', async () => {
+    const [source, dlq] = queueInstances;
+    source.getJob.mockResolvedValue({
+      ...job,
+      data: { deliveryId, htmlBody: secret },
     });
-    await failed({ jobId: '7', failedReason: 'terminal' });
+    await failed();
     expect(dlq.add).toHaveBeenCalledWith(
       'email-dlq',
-      expect.objectContaining({
-        originalData: { to: 'u@example.com' },
-        meta: expect.objectContaining({
-          jobId: '7',
-          attemptsMade: 3,
-          failedReason: 'terminal',
-          queueName: 'email-queue',
-        }),
-      }),
-      { removeOnComplete: false, removeOnFail: false },
+      {
+        reasonCode: 'MALFORMED_EMAIL_JOB',
+        attemptsMade: 3,
+        timestamp: expect.any(Number),
+      },
+      { jobId: undefined, ...EMAIL_RETENTION },
     );
   });
-  it('ignores failed events whose job no longer exists and closes clients safely', async () => {
-    const provider = new QueueEventsProvider({
-      queueName: 'email-queue',
-      connection: {},
-      deadLetterQueueName: 'email-dlq',
-    });
-    await provider.onModuleInit();
-    queueInstances[0].getJob.mockResolvedValue(undefined);
-    await eventInstances[0].handlers.get('failed')!({
-      jobId: 'missing',
-      failedReason: 'gone',
-    });
+  it('sanitizes forwarding, stall and Redis failures and shuts down once', async () => {
+    queueInstances[0].getJob.mockResolvedValue(job);
+    queueInstances[1].add.mockRejectedValue(new Error(secret));
+    await failed();
+    expect(logger.error).toHaveBeenCalled();
+    eventInstances[0].handlers.get('stalled')!(event);
+    eventInstances[0].handlers.get('error')!(new Error(secret));
+    eventInstances[0].handlers.get('error')!(new Error(secret));
+    expect(LC.shutdown).toHaveBeenCalledTimes(1);
+  });
+  it('ignores expired jobs and closes clients safely', async () => {
+    await failed();
     expect(queueInstances[1].add).not.toHaveBeenCalled();
     await provider.onApplicationShutdown();
-    expect(
-      queueInstances.every((queue) => queue.close.mock.calls.length === 1),
-    ).toBe(true);
+    for (const queue of queueInstances)
+      expect(queue.close).toHaveBeenCalledTimes(1);
     expect(eventInstances[0].close).toHaveBeenCalled();
   });
 });

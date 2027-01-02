@@ -1,4 +1,8 @@
+import { channel } from 'node:diagnostics_channel';
 import { logger } from '@/config/logger.config';
+
+// The smoke harness subscribes without installing another signal handler.
+const shutdownTrace = channel('quickapi.shutdown');
 
 type LifecycleService = {
   name: string;
@@ -121,14 +125,27 @@ class LifecycleHandler {
     logger.debug('Stopping services…');
 
     this.shutdownStarted = true;
+    shutdownTrace.publish({ event: 'start' });
+    let failures = 0;
 
     for (const service of this.shutdownServices) {
+      if (!service.stop) continue;
+      shutdownTrace.publish({ event: 'service.start', service: service.name });
+
       try {
-        if (!service.stop) continue;
         await service.stop();
+        shutdownTrace.publish({
+          event: 'service.complete',
+          service: service.name,
+        });
 
         logger.debug(`Service stopped ← ${service.name}`);
       } catch (err: unknown) {
+        failures++;
+        shutdownTrace.publish({
+          event: 'service.failed',
+          service: service.name,
+        });
         const error: Error =
           err instanceof Error ? err : new Error(String(err));
 
@@ -141,6 +158,7 @@ class LifecycleHandler {
 
     logger.debug(`Shutdown completed in ${duration}ms`);
 
+    shutdownTrace.publish({ event: 'finish', failures });
     process.exit(0);
   };
 }

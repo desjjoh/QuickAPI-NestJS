@@ -28,6 +28,10 @@ export type CapturedEmail = {
 export class CapturingEmailService {
   public readonly messages: CapturedEmail[] = [];
 
+  public assertAvailable(): void {
+    // The in-memory capture is always available, independently of Postmark.
+  }
+
   public async sendEmail<TModel extends Record<string, unknown>>(
     options: SendEmailOptions<TModel>,
   ): Promise<void> {

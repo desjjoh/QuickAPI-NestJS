@@ -15,9 +15,15 @@ export class EmailService {
     private readonly outbox: EmailOutboxService,
   ) {}
 
+  public assertAvailable(): void {
+    this.outbox.assertAvailable();
+  }
+
   public async sendEmail<TModel extends Record<string, unknown>>(
     options: SendEmailOptions<TModel>,
   ): Promise<void> {
+    this.assertAvailable();
+
     const messageStream =
       this.configSvc.get<string>('POSTMARK_MESSAGE_STREAM') ?? 'outbound';
 

@@ -40,7 +40,7 @@ describe('isolated test environment', () => {
       require(${JSON.stringify(resolve(root, 'test/load-test-env'))});
       const {env}=require(${JSON.stringify(resolve(root, 'src/config/environment.config'))});
       require(${JSON.stringify(resolve(root, 'test/helpers/database/safety'))}).assertSafeTestDatabase();
-      console.log(JSON.stringify({database:env.DB_DATABASE,port:env.DB_PORT,user:env.DB_USER,redisPort:env.REDIS_PORT,redisPassword:env.REDIS_PASSWORD,canary:process.env.LOCAL_ONLY_SETTING??null,postmark:env.POSTMARK_ENABLED}));
+      console.log(JSON.stringify({database:env.DB_DATABASE,port:env.DB_PORT,user:env.DB_USER,redisPort:env.REDIS_PORT,redisPassword:env.REDIS_PASSWORD,canary:process.env.LOCAL_ONLY_SETTING??null,postmark:env.POSTMARK_ENABLED, inheritedPostmark:env.POSTMARK_SERVER_TOKEN==="inherited-token" || env.POSTMARK_FROM_EMAIL==="inherited@example.test"}));
     `,
       ],
       {
@@ -61,7 +61,11 @@ describe('isolated test environment', () => {
   }
 
   it('ignores development files and inherited development connections', () => {
-    const result = inspect();
+    const result = inspect({
+      POSTMARK_ENABLED: 'true',
+      POSTMARK_SERVER_TOKEN: 'inherited-token',
+      POSTMARK_FROM_EMAIL: 'inherited@example.test',
+    });
     expect(result.status).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({
       database: 'quickapi_test',
@@ -71,6 +75,7 @@ describe('isolated test environment', () => {
       redisPassword: 'quickapi_test_redis_password',
       canary: null,
       postmark: false,
+      inheritedPostmark: false,
     });
   });
 

@@ -30,7 +30,7 @@
     "test:infra:logs": "node .github/scripts/test-infra.cjs logs",
     "test:db:prepare": "node .github/scripts/test-infra.cjs prepare",
     "test:e2e:local": "node .github/scripts/test-infra.cjs e2e",
-    "test:infra:checks": "node --test .github/scripts/test-infra.test.cjs",
+    "test:infra:checks": "node --test .github/scripts/test-infra.test.cjs .github/scripts/shutdown-trace.test.cjs",
     "test:smoke": "docker build --tag quickapi-nestjs:ci . && bash .github/scripts/ci-smoke.sh",
     "release:check": "node .github/scripts/release-check.cjs",
     "test:release": "node --test .github/scripts/release-check.test.cjs .github/scripts/release-registry.test.cjs",

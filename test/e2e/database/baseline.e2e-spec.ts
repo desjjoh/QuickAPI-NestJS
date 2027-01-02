@@ -1,13 +1,20 @@
 import { UserAdministrationPermissions } from '@/config/permissions.config';
 import { AddRoleProtection1798737460954 } from '@/database/migrations/1798737460954-add-role-protection';
 import { GrantAdministratorRevokeUserSessions1798840623671 } from '@/database/migrations/1798840623671-grant-administrator-revoke-user-sessions';
+import { RetireUserWriteGrants1798898400000 } from '@/database/migrations/1798898400000-retire-user-write-grants';
 import { SEEDER_GROUPS } from '@/database/seeders';
 import { SeederService } from '@/modules/system/seeder/services/seeder.services';
 import { DataSource } from 'typeorm';
 import { PermissionEntity } from '@/modules/domain/identity/entities/permission.entity';
 import { RoleEntity } from '@/modules/domain/identity/entities/role.entity';
-import { PERMISSIONS_SEED } from '@/modules/domain/identity/seeders/permission.seeder';
-import { ROLES_SEED } from '@/modules/domain/identity/seeders/role.seeder';
+import {
+  PermissionSeeder,
+  PERMISSIONS_SEED,
+} from '@/modules/domain/identity/seeders/permission.seeder';
+import {
+  RoleSeeder,
+  ROLES_SEED,
+} from '@/modules/domain/identity/seeders/role.seeder';
 import {
   closeTestDataSource,
   initializeTestDataSource,
@@ -153,6 +160,53 @@ describe('fresh database baseline', () => {
       await migration.down(runner);
       const retained = await roles.findOneByOrFail({ id: custom.id });
       expect(retained.permissions?.map(({ key }) => key)).toEqual([key]);
+    });
+  });
+
+  it('retires only Administrator write grants and preserves custom assignments across reseeding', async () => {
+    await withRollbackTransaction(source, async (runner) => {
+      const migration = new RetireUserWriteGrants1798898400000();
+      const { manager } = runner;
+      const roles = manager.getRepository(RoleEntity);
+      const permissions = manager.getRepository(PermissionEntity);
+      const admin = await roles.findOneByOrFail({ key: 'administrator' });
+      const custom = await roles.save(
+        roles.create({
+          key: 'custom-user-writer',
+          label: 'Custom',
+          protected: false,
+        }),
+      );
+      const [create, update] = await permissions.save(
+        ['create_users', 'update_users'].map((key) =>
+          permissions.create({ key, label: key }),
+        ),
+      );
+
+      await runner.query(
+        'INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?), (?, ?), (?, ?)',
+        [admin.id, create.id, admin.id, update.id, custom.id, update.id],
+      );
+
+      await migration.up(runner);
+      await migration.up(runner);
+      await new PermissionSeeder().run(manager);
+      await new RoleSeeder().run(manager);
+
+      const grants = async (id: string) =>
+        (await roles.findOneByOrFail({ id })).permissions
+          ?.map((p) => p.key)
+          .sort();
+      expect(await grants(admin.id)).toEqual(
+        admin.permissions?.map((p) => p.key).sort(),
+      );
+      expect(await grants(custom.id)).toEqual(['update_users']);
+      expect(await permissions.countBy({ key: 'create_users' })).toBe(0);
+
+      await migration.down();
+      expect(await grants(admin.id)).toEqual(
+        admin.permissions?.map((p) => p.key).sort(),
+      );
     });
   });
 

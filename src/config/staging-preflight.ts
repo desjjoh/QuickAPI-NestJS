@@ -101,6 +101,8 @@ export function validateStagingEnv(input: NodeJS.ProcessEnv): AppEnv {
     );
 
   for (const name of secretRequired) {
+    if (name === 'POSTMARK_SERVER_TOKEN' && !env.POSTMARK_ENABLED) continue;
+
     const value = input[name]?.trim() ?? '';
 
     if (!value) throw new Error(`${name} must not be blank`);
