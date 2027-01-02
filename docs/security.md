@@ -84,9 +84,7 @@ Unexpected errors return a generic message with a server-generated request ID.
 Diagnostics allowlist safe error classifications rather than raw SQL, parameters,
 credentials, or provider payloads. See [error responses](api-contracts.md#error-responses-and-correlation).
 
-Audits redact original email values, passwords, hashes, tokens, and challenge
-secrets. Deletion retains historical identity fields and replaces the account email;
-it is not comprehensive privacy erasure. Replay snapshots can contain personal
+Entity audit snapshots mask credential fields marked with `@Exclude()`. Mark new secrets before auditing an entity. New records can retain original emails, dates of birth, phone numbers and addresses after account deletion. Both administration audit detail and administration user activity permissions can grant access to these snapshots. Replay snapshots can contain personal
 data and follow their own retention/access policy. See [API contracts](api-contracts.md)
 for exact response, audit, and replay behavior, and [Reliability](reliability.md)
 for encrypted email intents, cleanup records, DLQ privacy, and recovery limits.

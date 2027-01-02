@@ -4,6 +4,7 @@ jest.mock('nanoid', () => ({ customAlphabet: () => () => 'test-id' }));
 
 import {
   ConflictException,
+  ForbiddenException,
   InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
@@ -125,6 +126,28 @@ describe('UserLifecycleService', () => {
     expect(references.getRole).not.toHaveBeenCalled();
   });
 
+  it('blocks deletion when the locked account has the System Administrator role', async () => {
+    manager.findOneOrFail.mockResolvedValue({
+      id: 'user-1',
+      roles: [{ key: ROLE_KEYS.SYSTEM_ADMINISTRATOR, protected: true }],
+    });
+
+    await expect(
+      service.deleteUser(
+        { id: 'user-1', roles: [] } as never,
+        manager as never,
+        new TransactionLifecycle(),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    expect(references.getAccountStatus).not.toHaveBeenCalled();
+    expect(manager.update).not.toHaveBeenCalled();
+    expect(manager.delete).not.toHaveBeenCalled();
+    expect(images.remove).not.toHaveBeenCalled();
+    expect(emails.cancelForUser).not.toHaveBeenCalled();
+    expect(idempotency.eraseUserResponses).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['without an avatar', null, 0],
     ['with an avatar', { id: 'image-1' }, 1],
@@ -133,6 +156,7 @@ describe('UserLifecycleService', () => {
     async (_case, avatar, imageRemovals) => {
       const user = {
         id: 'user-1',
+        roles: [{ key: ROLE_KEYS.USER, protected: false }],
         identity: { email: 'original@example.test' },
         profile: { id: 'profile-1', media: { avatar } },
       };
@@ -194,6 +218,7 @@ describe('UserLifecycleService', () => {
     const avatar = { id: 'image-1' };
     const user = {
       id: 'user-1',
+      roles: [{ key: ROLE_KEYS.USER, protected: false }],
       identity: { email: 'original@example.test' },
       profile: { id: 'profile-1', media: { avatar } },
     };

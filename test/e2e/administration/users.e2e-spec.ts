@@ -30,6 +30,7 @@ import { TimezoneEntity } from '@/modules/domain/library/entities/time-zone.enti
 import { AuditIntervalTotalEntity } from '@/modules/domain/audit/entities/audit-interval-total.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
 import { AuditQueryService } from '@/modules/domain/audit/services/audit-query.service';
+import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { AdministrationMetricsService } from '@/modules/api/v1/administration/service/metrics.service';
 import { EmailService } from '@/modules/system/email/services/email.service';
@@ -162,7 +163,7 @@ describe('user administration authorization and lifecycle', () => {
       .add(role.id);
   }
 
-  async function signIn(address: string): Promise<Auth> {
+  async function openSession(address: string) {
     const agent = request.agent(app.getHttpServer());
     const csrf = await acquireCsrf(agent);
     const response = await agent
@@ -170,7 +171,15 @@ describe('user administration authorization and lifecycle', () => {
       .set('x-csrf-token', csrf)
       .send({ email: address, password: 'Valid!Pass1' })
       .expect(201);
-    return { authorization: `Bearer ${response.body.access_token as string}` };
+    return {
+      agent,
+      csrf,
+      auth: { authorization: `Bearer ${response.body.access_token as string}` },
+    };
+  }
+
+  async function signIn(address: string): Promise<Auth> {
+    return (await openSession(address)).auth;
   }
 
   it('distinguishes missing authentication from insufficient permissions', async () => {
@@ -189,6 +198,144 @@ describe('user administration authorization and lifecycle', () => {
       .get(ROOT)
       .set(await signIn('unrelated@example.test'))
       .expect(403);
+  });
+
+  it('combines directory filters before pagination and preserves every assigned role', async () => {
+    const reader = await register('filter-reader@example.test');
+    const first = await register('match-a@example.test');
+    const second = await register('match-b@example.test');
+    const other = await register('match-c@example.test');
+    await grant(reader, 'e2e-filter-reader', ['read_users']);
+    const auth = await signIn(reader.identity.email);
+    const role = await grant(first, 'e2e-filter-a', []);
+    await assignRole(reader, role);
+    await grant(second, 'e2e-filter-b', []);
+    const users = suite.dataSource.getRepository(UserEntity);
+    const locked = await suite.dataSource
+      .getRepository(AccountStatusEntity)
+      .findOneByOrFail({ key: 'locked' });
+    const created = '2026-01-01T00:00:00.000Z';
+    const signedIn = '2026-02-01T00:00:00.000Z';
+    await users.update(first.id, {
+      createdAt: new Date(created),
+      metadata: { mfa_enabled: true, last_sign_in: new Date(signedIn) },
+    });
+    await users.update(second.id, {
+      createdAt: new Date('2026-01-02T00:00:00Z'),
+      status: { id: locked.id },
+      metadata: { mfa_enabled: false, last_sign_in: null },
+    });
+    await users.update(other.id, {
+      createdAt: new Date('2025-12-31T23:59:59Z'),
+      metadata: {
+        mfa_enabled: false,
+        last_sign_in: new Date('2026-02-02T00:00:00Z'),
+      },
+    });
+
+    const list = (filters: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .get(ROOT)
+        .set(auth)
+        .query({
+          search: 'match-',
+          sort: 'user.identity.email',
+          order: 'ASC',
+          ...filters,
+        });
+    const ids = async (filters: Record<string, unknown>) => {
+      const { body } = await list(filters).expect(200);
+      return body.data.map((row: { id: string }) => row.id);
+    };
+    const grouped = {
+      status: ['active', 'locked'],
+      role: ['e2e-filter-a', 'e2e-filter-b'],
+    };
+    const page = await list({ ...grouped, take: 1 }).expect(200);
+    expect(page.body.meta).toMatchObject({ itemCount: 2, pageCount: 2 });
+    expect(page.body.data).toHaveLength(1);
+    expect(page.body.data[0].id).toBe(first.id);
+    expect(page.body.data[0].roles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ key: 'user' }),
+        expect.objectContaining({ key: 'e2e-filter-a' }),
+      ]),
+    );
+    expect(await ids({ ...grouped, take: 1, page: 2 })).toEqual([second.id]);
+    expect(await ids({ ...grouped, status: 'active' })).toEqual([first.id]);
+    expect(await ids({ ...grouped, mfaEnabled: false })).toEqual([second.id]);
+    expect(await ids({ role: 'e2e-filter-b', status: 'active' })).toEqual([]);
+    expect(await ids({ role: ['user', 'e2e-filter-a'] })).toEqual([
+      first.id,
+      second.id,
+      other.id,
+    ]);
+    expect(await ids({ createdFrom: created })).toEqual([first.id, second.id]);
+    expect(await ids({ createdTo: created })).toEqual([first.id, other.id]);
+    expect(await ids({ lastSignInFrom: signedIn })).toEqual([
+      first.id,
+      other.id,
+    ]);
+    expect(await ids({ lastSignInTo: signedIn })).toEqual([first.id]);
+    expect(
+      await ids({
+        ...grouped,
+        mfaEnabled: true,
+        createdFrom: '2025-12-31T19:00:00-05:00',
+        createdTo: created,
+        lastSignInFrom: signedIn,
+        lastSignInTo: signedIn,
+      }),
+    ).toEqual([first.id]);
+    await list({ status: 'deleted' }).expect(422);
+    await list({ mfaEnabled: 'invalid' }).expect(422);
+    await list({ createdFrom: signedIn, createdTo: created }).expect(400);
+    await list({ lastSignInFrom: signedIn, lastSignInTo: created }).expect(400);
+  });
+
+  it('breaks directory ties by email across pages in both directions', async () => {
+    const reader = await register('tie-b@example.test');
+    const last = await register('tie-c@example.test');
+    const first = await register('tie-a@example.test');
+    await grant(reader, 'e2e-tie-reader', ['read_users']);
+    const auth = await signIn(reader.identity.email);
+    const users = suite.dataSource.getRepository(UserEntity);
+    const ids = [first.id, reader.id, last.id];
+    // Registration gives all three users the same first and last names.
+    await users.update(ids, {
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      metadata: { last_sign_in: null },
+    });
+
+    async function verifyPages(sort: string) {
+      for (const order of ['ASC', 'DESC']) {
+        const rows: string[] = [];
+        for (const page of [1, 2]) {
+          const { body } = await request(app.getHttpServer())
+            .get(ROOT)
+            .set(auth)
+            .query({ search: 'tie-', sort, order, page, take: 2 })
+            .expect(200);
+          expect(body.meta.itemCount).toBe(3);
+          rows.push(...body.data.map(({ id }: { id: string }) => id));
+        }
+        expect(rows).toEqual(order === 'ASC' ? ids : [...ids].reverse());
+      }
+    }
+
+    for (const sort of [
+      'fullname',
+      'profile.name.last',
+      'user.createdAt',
+      'user.metadata.last_sign_in',
+      'user.identity.email',
+    ]) {
+      await verifyPages(sort);
+    }
+    await users.update(ids, {
+      metadata: { last_sign_in: new Date('2026-02-01T00:00:00Z') },
+    });
+    await verifyPages('user.metadata.last_sign_in');
   });
 
   it('sorts status keys in both directions before paginating search results', async () => {
@@ -513,6 +660,7 @@ describe('user administration authorization and lifecycle', () => {
     ).toEqual({
       id: target.id,
       createdAt: detail.body.createdAt,
+      canManage: true,
       version: target.administration_version,
       identity: { email: 'target@example.test' },
       profile: {
@@ -534,6 +682,69 @@ describe('user administration authorization and lifecycle', () => {
       list.body.data.find((item: { id: string }) => item.id === reader.id)
         .profile.media,
     ).toEqual({ avatar: null });
+  });
+
+  it('evaluates directory protection for each authenticated actor', async () => {
+    const admin = await register('directory-admin@example.test');
+    const system = await register('directory-system@example.test');
+    const peer = await register('directory-peer@example.test');
+    const roles = suite.dataSource.getRepository(RoleEntity);
+    const administrator = await roles.findOneByOrFail({
+      key: ROLE_KEYS.ADMINISTRATOR,
+    });
+    await assignRole(admin, administrator);
+    await assignRole(peer, administrator);
+    await assignRole(
+      system,
+      await roles.findOneByOrFail({ key: ROLE_KEYS.SYSTEM_ADMINISTRATOR }),
+    );
+
+    for (const actor of [admin, system]) {
+      const { body } = await request(app.getHttpServer())
+        .get(ROOT)
+        .set(await signIn(actor.identity.email))
+        .expect(200);
+      expect(body.data).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: actor.id, canManage: false }),
+          expect.objectContaining({ id: system.id, canManage: false }),
+          expect.objectContaining({
+            id: peer.id,
+            canManage: actor.id === system.id,
+          }),
+        ]),
+      );
+    }
+  }, 30_000);
+
+  it('retains all roles for a single directory row across supported sorts', async () => {
+    const reader = await register('multi-role@example.test');
+    await grant(reader, 'e2e-directory-reader', ['read_users']);
+    const auth = await signIn(reader.identity.email);
+
+    for (const sort of [
+      'user.createdAt',
+      'profile.name.last',
+      'user.identity.email',
+      'fullname',
+      'user.metadata.last_sign_in',
+      'status',
+    ]) {
+      const { body } = await request(app.getHttpServer())
+        .get(ROOT)
+        .set(auth)
+        .query({ sort, take: 1, search: reader.identity.email })
+        .expect(200);
+      expect(body.meta.itemCount).toBe(1);
+      expect(body.data).toHaveLength(1);
+      expect(body.data[0].id).toBe(reader.id);
+      expect(body.data[0].roles).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ key: 'user' }),
+          expect.objectContaining({ key: 'e2e-directory-reader' }),
+        ]),
+      );
+    }
   });
 
   it('documents the response schemas for list and detail routes', () => {
@@ -633,6 +844,291 @@ describe('user administration authorization and lifecycle', () => {
       .expect(404);
   });
 
+  describe('administrative session revocation', () => {
+    const event = IdentityAuditEvents.ADMIN_USER_SESSIONS_REVOKED;
+
+    function revoke(target: UserEntity, auth?: Auth, key?: string) {
+      const call = request(app.getHttpServer()).post(
+        `${ROOT}/${target.id}/revoke-sessions`,
+      );
+      if (auth) call.set(auth);
+      if (key) call.set('Idempotency-Key', key);
+      return call;
+    }
+
+    function payload(user: UserEntity) {
+      return {
+        expected_version: user.administration_version,
+        reason_code: 'security_response',
+      };
+    }
+
+    async function administrator(
+      address: string,
+      key: string = ROLE_KEYS.ADMINISTRATOR,
+    ) {
+      const user = await register(address);
+      await assignRole(
+        user,
+        await suite.dataSource
+          .getRepository(RoleEntity)
+          .findOneByOrFail({ key }),
+      );
+      return user;
+    }
+
+    function events(target: UserEntity) {
+      return suite.dataSource
+        .getRepository(AuditEventEntity)
+        .findBy({ event, resource_id: target.id });
+    }
+
+    function sessions(target: UserEntity) {
+      return suite.dataSource
+        .getRepository(UserSessionEntity)
+        .findBy({ user: { id: target.id } });
+    }
+
+    it('revokes every target session, preserves the administrator and replays without revoking later sign-ins', async () => {
+      const admin = await administrator('sessions-admin@example.test');
+      const target = await register('sessions-target@example.test');
+      await suite.dataSource.getRepository(UserSessionEntity).clear();
+      const actor = await openSession(admin.identity.email);
+      const devices = [
+        await openSession(target.identity.email),
+        await openSession(target.identity.email),
+      ];
+      const ids = (await sessions(target)).map((row) => row.id).sort();
+      expect(ids).toHaveLength(2);
+      const send = () =>
+        actor.agent
+          .post(`${ROOT}/${target.id}/revoke-sessions`)
+          .set(actor.auth)
+          .set('Idempotency-Key', 'revoke-all')
+          .send(payload(target));
+      const response = await send().expect(204);
+      expect(response.text).toBe('');
+      expect(response.headers['set-cookie']).toBeUndefined();
+      expect(await sessions(target)).toEqual(
+        ids.map(() =>
+          expect.objectContaining({ active: false, refresh: null }),
+        ),
+      );
+      expect(
+        await suite.dataSource
+          .getRepository(UserEntity)
+          .findOneByOrFail({ id: target.id }),
+      ).toMatchObject({
+        status: { key: 'active' },
+        administration_version: target.administration_version,
+      });
+      for (const device of devices) {
+        await device.agent
+          .get('/api/v1/account/sessions')
+          .set(device.auth)
+          .set('x-csrf-token', device.csrf)
+          .expect(401);
+        await device.agent
+          .post('/api/v1/authentication/refresh')
+          .set('x-csrf-token', device.csrf)
+          .send({})
+          .expect(401);
+      }
+      await actor.agent
+        .get('/api/v1/account/sessions')
+        .set(actor.auth)
+        .set('x-csrf-token', actor.csrf)
+        .expect(200);
+      const fresh = await openSession(target.identity.email);
+      expect((await send().expect(204)).text).toBe('');
+      await fresh.agent
+        .get('/api/v1/account/sessions')
+        .set(fresh.auth)
+        .set('x-csrf-token', fresh.csrf)
+        .expect(200);
+      await actor.agent
+        .post('/api/v1/authentication/refresh')
+        .set('x-csrf-token', actor.csrf)
+        .send({})
+        .expect(201);
+      expect(await events(target)).toMatchObject([
+        {
+          actor_type: AuditActorType.ADMIN,
+          actor_id: admin.id,
+          subject_type: AuditSubjectType.USER,
+          subject_id: target.id,
+          metadata: { reason_code: 'security_response' },
+          before: { sessions: ids },
+          after: { sessions: [] },
+          changes: { sessions: { removed_ids: ids, added_ids: [] } },
+        },
+      ]);
+    });
+
+    it('requires authentication, the dedicated grant, valid input and a current revision before mutating sessions', async () => {
+      const actor = await register('sessions-grant@example.test');
+      const target = await register('sessions-check@example.test');
+      await grant(actor, 'e2e-revoke-only', ['revoke_user_sessions']);
+      await grant(target, 'e2e-protection-only', ['manage_protected_accounts']);
+      const auth = await signIn(actor.identity.email);
+      const other = await signIn(target.identity.email);
+      const before = await sessions(target);
+      expect(before.some((row) => row.active)).toBe(true);
+      await revoke(target).send(payload(target)).expect(401);
+      await revoke(actor, other).send(payload(actor)).expect(403);
+      await revoke(actor, auth).send(payload(actor)).expect(403);
+      await revoke(target, auth)
+        .send({ expected_version: target.administration_version })
+        .expect(422);
+      await revoke(target, auth)
+        .send({ reason_code: 'security_response' })
+        .expect(422);
+      await revoke(target, auth)
+        .send({
+          ...payload(target),
+          expected_version: target.administration_version + 1,
+        })
+        .expect(409);
+      expect(await sessions(target)).toEqual(before);
+      expect(
+        await suite.dataSource
+          .getRepository(AuditEventEntity)
+          .countBy({ event }),
+      ).toBe(0);
+      await revoke(target, auth).send(payload(target)).expect(204);
+    });
+
+    it('rejects a deleted target without recording a revocation', async () => {
+      const system = await administrator(
+        'sessions-delete@example.test',
+        ROLE_KEYS.SYSTEM_ADMINISTRATOR,
+      );
+      const target = await register('sessions-deleted@example.test');
+      const auth = await signIn(system.identity.email);
+      await request(app.getHttpServer())
+        .post(`${ROOT}/${target.id}/delete`)
+        .set(auth)
+        .send({ ...payload(target), reason_code: 'user_request' })
+        .expect(204);
+      await revoke(target, auth).send(payload(target)).expect(404);
+      expect(await events(target)).toHaveLength(0);
+    });
+
+    it('protects administrators and always denies system administrator targets', async () => {
+      const admin = await administrator('sessions-protected@example.test');
+      const peer = await administrator('sessions-peer@example.test');
+      const system = await administrator(
+        'sessions-system@example.test',
+        ROLE_KEYS.SYSTEM_ADMINISTRATOR,
+      );
+      const second = await administrator(
+        'sessions-second@example.test',
+        ROLE_KEYS.SYSTEM_ADMINISTRATOR,
+      );
+      const auth = await signIn(admin.identity.email);
+      const elevated = await signIn(system.identity.email);
+      await signIn(peer.identity.email);
+      await signIn(second.identity.email);
+      const before = await sessions(peer);
+      const protectedSessions = await sessions(second);
+      await revoke(peer, auth).send(payload(peer)).expect(403);
+      await revoke(second, elevated).send(payload(second)).expect(403);
+      expect(await sessions(peer)).toEqual(before);
+      expect(await sessions(second)).toEqual(protectedSessions);
+      expect(
+        await suite.dataSource
+          .getRepository(AuditEventEntity)
+          .countBy({ event }),
+      ).toBe(0);
+      await revoke(peer, elevated).send(payload(peer)).expect(204);
+      expect(
+        (await sessions(peer)).every(
+          (row) => !row.active && row.refresh === null,
+        ),
+      ).toBe(true);
+    });
+
+    it.each(['locked', 'disabled'])(
+      'revokes sessions without changing a %s account',
+      async (key) => {
+        const actor = await administrator('sessions-status@example.test');
+        const user = await register('sessions-status-target@example.test');
+        await signIn(user.identity.email);
+        const status = await suite.dataSource
+          .getRepository(AccountStatusEntity)
+          .findOneByOrFail({ key });
+        const target = await app
+          .get(UserService)
+          .updateUser(user, { status: { id: status.id } });
+        expect((await sessions(target)).some((row) => row.active)).toBe(true);
+        await revoke(target, await signIn(actor.identity.email))
+          .send(payload(target))
+          .expect(204);
+        expect(
+          (await sessions(target)).every(
+            (row) => !row.active && row.refresh === null,
+          ),
+        ).toBe(true);
+        expect(
+          await suite.dataSource
+            .getRepository(UserEntity)
+            .findOneByOrFail({ id: user.id }),
+        ).toMatchObject({
+          status: { key },
+          administration_version: target.administration_version,
+        });
+      },
+    );
+
+    it('audits an empty revocation once and rejects a changed payload for the same key', async () => {
+      const actor = await administrator('sessions-empty@example.test');
+      const target = await register('sessions-empty-target@example.test');
+      await suite.dataSource.getRepository(UserSessionEntity).clear();
+      const auth = await signIn(actor.identity.email);
+      const send = () => revoke(target, auth, 'empty-sessions');
+      await send().send(payload(target)).expect(204);
+      await send().send(payload(target)).expect(204);
+      await send()
+        .send({ ...payload(target), reason_code: 'user_request' })
+        .expect(409);
+      expect(await events(target)).toMatchObject([
+        {
+          actor_id: actor.id,
+          subject_id: target.id,
+          before: { sessions: [] },
+          after: { sessions: [] },
+        },
+      ]);
+    });
+
+    it('rolls back the sessions and permits a keyed retry when auditing fails', async () => {
+      const actor = await administrator('sessions-rollback@example.test');
+      const target = await register('sessions-rollback-target@example.test');
+      const auth = await signIn(actor.identity.email);
+      await signIn(target.identity.email);
+      const before = await sessions(target);
+      const send = () =>
+        revoke(target, auth, 'rollback-sessions').send(payload(target));
+      const audit = jest
+        .spyOn(app.get(AuditRepository), 'insert')
+        .mockRejectedValueOnce(new Error('audit failed'));
+      await send().expect(500);
+      audit.mockRestore();
+      expect(await sessions(target)).toEqual(before);
+      expect(await events(target)).toHaveLength(0);
+      expect(
+        await suite.dataSource.getRepository(IdempotencyEntity).count(),
+      ).toBe(0);
+      await send().expect(204);
+      expect(await events(target)).toHaveLength(1);
+      expect(
+        (await sessions(target)).every(
+          (row) => !row.active && row.refresh === null,
+        ),
+      ).toBe(true);
+    });
+  });
+
   it('denies Administrators and allows System Administrators to remove an unprotected account', async () => {
     const reader = await register('reader@example.test');
     const deleter = await register('deleter@example.test');
@@ -683,6 +1179,118 @@ describe('user administration authorization and lifecycle', () => {
       metadata: { deleted_at: expect.any(Date) },
       identity: { password: null },
     });
+  });
+
+  it.each([
+    {
+      scenario: 'deletion permission alone',
+      grants: ['delete_users'],
+      status: 403,
+    },
+    {
+      scenario: 'protected management alone',
+      grants: ['manage_protected_accounts'],
+      status: 403,
+    },
+    {
+      scenario: 'both grants',
+      grants: ['delete_users', 'manage_protected_accounts'],
+      status: 204,
+    },
+    { scenario: 'the system override', grants: null, status: 204 },
+  ])(
+    'checks Administrator deletion with $scenario',
+    async ({ grants, status }) => {
+      const actor = await register('policy-actor@example.test');
+      const target = await register('policy-target@example.test');
+      const roles = suite.dataSource.getRepository(RoleEntity);
+      await assignRole(
+        target,
+        await roles.findOneByOrFail({ key: ROLE_KEYS.ADMINISTRATOR }),
+      );
+      if (grants) {
+        await grant(actor, `e2e-policy-${actor.id}`, grants);
+      } else {
+        await assignRole(
+          actor,
+          await roles.findOneByOrFail({ key: ROLE_KEYS.SYSTEM_ADMINISTRATOR }),
+        );
+      }
+
+      const auth = await signIn(actor.identity.email);
+      const remove = (expected_version: number) =>
+        request(app.getHttpServer())
+          .post(`${ROOT}/${target.id}/delete`)
+          .set(auth)
+          .send({ expected_version, reason_code: 'user_request' });
+
+      if (status === 403)
+        await remove(target.administration_version + 1).expect(403);
+      await remove(target.administration_version).expect(status);
+
+      const current = await suite.dataSource
+        .getRepository(UserEntity)
+        .findOneByOrFail({ id: target.id });
+      const audits = await suite.dataSource
+        .getRepository(AuditEventEntity)
+        .findBy({
+          event: IdentityAuditEvents.ADMIN_USER_DELETED,
+          resource_id: target.id,
+        });
+      if (status === 403) {
+        expect(current.status.key).toBe('active');
+        expect(current.administration_version).toBe(
+          target.administration_version,
+        );
+        expect(current.metadata.deleted_at).toBeNull();
+        expect(current.identity.email).toBe(target.identity.email);
+        expect(current.roles).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              key: ROLE_KEYS.ADMINISTRATOR,
+              protected: true,
+            }),
+          ]),
+        );
+        expect(audits).toHaveLength(0);
+      } else {
+        expect(current.status.key).toBe('deleted');
+        expect(current.metadata.deleted_at).toBeInstanceOf(Date);
+        expect(audits).toMatchObject([
+          { actor_id: actor.id, subject_id: target.id },
+        ]);
+      }
+    },
+    30_000,
+  );
+
+  it('denies administrative self-deletion even with both grants on an unprotected account', async () => {
+    const actor = await register('policy-self@example.test');
+    await grant(actor, 'e2e-policy-self', [
+      'delete_users',
+      'manage_protected_accounts',
+    ]);
+    const auth = await signIn(actor.identity.email);
+    await request(app.getHttpServer())
+      .post(`${ROOT}/${actor.id}/delete`)
+      .set(auth)
+      .send({
+        expected_version: actor.administration_version,
+        reason_code: 'user_request',
+      })
+      .expect(403);
+
+    const current = await suite.dataSource
+      .getRepository(UserEntity)
+      .findOneByOrFail({ id: actor.id });
+    expect(current.status.key).toBe('active');
+    expect(current.metadata.deleted_at).toBeNull();
+    expect(
+      await suite.dataSource.getRepository(AuditEventEntity).countBy({
+        event: IdentityAuditEvents.ADMIN_USER_DELETED,
+        resource_id: actor.id,
+      }),
+    ).toBe(0);
   });
 
   it('protects System Administrator accounts from removal and self-deletion', async () => {
@@ -879,24 +1487,28 @@ describe('user administration authorization and lifecycle', () => {
       subject_id: target.id,
       resource_id: target.id,
       before: {
-        status: { key: 'active' },
-        identity: { email: '[CHANGED]' },
+        status: target.status.id,
+        identity: { email: target.identity.email, password: '[REDACTED]' },
         metadata: { deleted_at: null },
-        profile: { media: { avatar_id: image.id } },
+        profile: { media: { avatar: image.id } },
       },
       after: {
         id: target.id,
-        status: { key: 'deleted' },
-        identity: { email: '[CHANGED]' },
+        status: tombstone.status.id,
+        identity: { email: tombstone.identity.email, password: '[REDACTED]' },
         metadata: { deleted_at: tombstone.metadata.deleted_at!.toISOString() },
-        profile: { media: { avatar_id: null } },
+        profile: { media: { avatar: null } },
       },
       changes: {
-        profile: { media: { avatar_id: { before: image.id, after: null } } },
-        identity: { email: { before: '[CHANGED]', after: '[CHANGED]' } },
+        profile: { media: { avatar: { before: image.id, after: null } } },
+        identity: {
+          email: {
+            before: target.identity.email,
+            after: tombstone.identity.email,
+          },
+        },
       },
     });
-    expect(JSON.stringify(events[0])).not.toContain(target.identity.email);
     const record = await suite.dataSource
       .getRepository(IdempotencyEntity)
       .findOneByOrFail({ operation: 'identity.administration.user.delete' });
@@ -921,7 +1533,7 @@ describe('user administration authorization and lifecycle', () => {
     const { key, image } = await assignAvatar(target);
     const cleanup = jest.spyOn(storage, 'deleteObject');
     const audit = jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('audit failed'));
     const remove = () =>
       request(app.getHttpServer())

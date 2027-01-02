@@ -1,19 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { ACCOUNT_STATUS_KEYS } from '@/config/statuses.config';
+import type { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { ImageDto } from '@/modules/domain/media/models/image.model';
-
-/** Explicit persistence projection; never hydrate a complete identity for audits. */
-export interface AuditUserRead {
-  readonly id: string;
-  readonly email: string;
-  readonly first: string;
-  readonly last: string;
-  readonly preferred: string | null;
-  readonly status_key: string;
-  readonly status_label: string;
-  readonly avatar_id: string | null;
-  readonly avatar_key: string | null;
-}
 
 export class AuditUserStatusDto {
   @ApiProperty({
@@ -24,9 +12,9 @@ export class AuditUserStatusDto {
   @ApiProperty({ example: 'Deleted' })
   public readonly label: string;
 
-  public constructor(user: AuditUserRead) {
-    this.key = user.status_key;
-    this.label = user.status_label;
+  public constructor(user: UserEntity) {
+    this.key = user.status.key;
+    this.label = user.status.label;
     Object.freeze(this);
   }
 }
@@ -55,7 +43,7 @@ export class AuditUserDto {
   @ApiProperty({
     type: String,
     description:
-      'Current email, including the internal UUID address for a deleted account. Historical snapshot emails remain redacted.',
+      'Current email, including the internal UUID address for a deleted account. Snapshot emails may reflect earlier addresses.',
   })
   public readonly email: string;
   @ApiPropertyOptional({ type: AuditUserAvatarDto, nullable: true })
@@ -63,17 +51,17 @@ export class AuditUserDto {
   @ApiProperty({ type: AuditUserStatusDto })
   public readonly status: AuditUserStatusDto;
 
-  public constructor(user: AuditUserRead) {
-    const deleted = user.status_key === ACCOUNT_STATUS_KEYS.DELETED;
+  public constructor(user: UserEntity) {
+    const deleted = user.status.key === ACCOUNT_STATUS_KEYS.DELETED;
+    const { first, last, preferred } = user.profile.name;
+    const { avatar } = user.profile.media;
 
     this.id = user.id;
-    this.name =
-      user.preferred?.trim() ||
-      [user.first, user.last].filter(Boolean).join(' ');
-    this.email = user.email;
+    this.name = preferred?.trim() || [first, last].filter(Boolean).join(' ');
+    this.email = user.identity.email;
     this.avatar =
-      !deleted && user.avatar_id && user.avatar_key
-        ? new AuditUserAvatarDto(user.avatar_id, user.avatar_key)
+      !deleted && avatar?.id && avatar.storage_key
+        ? new AuditUserAvatarDto(avatar.id, avatar.storage_key)
         : null;
     this.status = new AuditUserStatusDto(user);
     Object.freeze(this);

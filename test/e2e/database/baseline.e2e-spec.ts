@@ -1,3 +1,6 @@
+import { UserAdministrationPermissions } from '@/config/permissions.config';
+import { AddRoleProtection1798737460954 } from '@/database/migrations/1798737460954-add-role-protection';
+import { GrantAdministratorRevokeUserSessions1798840623671 } from '@/database/migrations/1798840623671-grant-administrator-revoke-user-sessions';
 import { SEEDER_GROUPS } from '@/database/seeders';
 import { SeederService } from '@/modules/system/seeder/services/seeder.services';
 import { DataSource } from 'typeorm';
@@ -35,9 +38,122 @@ describe('fresh database baseline', () => {
 
     expect(tables.map((table) => table.name).sort()).toEqual(expected.sort());
 
+    const columns = await source.query(
+      "SELECT DATA_TYPE AS dataType, IS_NULLABLE AS nullable, COLUMN_DEFAULT AS defaultValue FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'roles' AND COLUMN_NAME = 'protected'",
+    );
+    expect(columns).toEqual([
+      { dataType: 'tinyint', nullable: 'NO', defaultValue: '0' },
+    ]);
+
     const schema = await source.driver.createSchemaBuilder().log();
 
     expect(schema.upQueries.map((query) => query.query)).toEqual([]);
+  });
+
+  it('protects existing administrator roles and rolls back without removing roles', async () => {
+    const runner = source.createQueryRunner();
+    const migration = new AddRoleProtection1798737460954();
+    await runner.connect();
+    try {
+      // MySQL DDL can implicitly commit. Shadow roles only on this connection.
+      await runner.query(
+        'CREATE TEMPORARY TABLE `roles` (`key` varchar(64) PRIMARY KEY)',
+      );
+      try {
+        const keys = [
+          'administrator',
+          'custom',
+          'system-administrator',
+          'user',
+        ];
+        for (const key of keys) {
+          await runner.query('INSERT INTO `roles` (`key`) VALUES (?)', [key]);
+        }
+
+        await migration.up(runner);
+        expect(
+          await runner.query(
+            'SELECT `key`, `protected` FROM `roles` ORDER BY `key`',
+          ),
+        ).toEqual([
+          { key: 'administrator', protected: 1 },
+          { key: 'custom', protected: 0 },
+          { key: 'system-administrator', protected: 1 },
+          { key: 'user', protected: 0 },
+        ]);
+
+        await migration.down(runner);
+        expect(
+          await runner.query('SELECT * FROM `roles` ORDER BY `key`'),
+        ).toEqual(keys.map((key) => ({ key })));
+      } finally {
+        await runner.query('DROP TEMPORARY TABLE `roles`');
+      }
+    } finally {
+      await runner.release();
+    }
+  });
+
+  it('grants session revocation on upgrade and reverses only the new grant and permission', async () => {
+    await withRollbackTransaction(source, async (runner) => {
+      const migration = new GrantAdministratorRevokeUserSessions1798840623671();
+      const key = UserAdministrationPermissions.REVOKE_USER_SESSIONS;
+      const permissions = runner.manager.getRepository(PermissionEntity);
+      const grants = () =>
+        runner.query(
+          'SELECT role_id, permission_id FROM role_permissions ORDER BY role_id, permission_id',
+        );
+
+      await migration.down(runner);
+      expect(await permissions.countBy({ key })).toBe(0);
+      const before = await grants();
+      await migration.up(runner);
+      await migration.up(runner);
+
+      const permission = await permissions.findOneByOrFail({ key });
+      expect(permission).toMatchObject(
+        PERMISSIONS_SEED.find((seed) => seed.key === key)!,
+      );
+      const administrator = await runner.manager
+        .getRepository(RoleEntity)
+        .findOneByOrFail({ key: 'administrator' });
+      const after = await grants();
+      expect(after).toHaveLength(before.length + 1);
+      expect(after).toContainEqual({
+        role_id: administrator.id,
+        permission_id: permission.id,
+      });
+
+      await migration.down(runner);
+      expect(await grants()).toEqual(before);
+      expect(await permissions.countBy({ key })).toBe(0);
+    });
+  });
+
+  it('preserves independent grants when rolling back session revocation', async () => {
+    await withRollbackTransaction(source, async (runner) => {
+      const migration = new GrantAdministratorRevokeUserSessions1798840623671();
+      const key = UserAdministrationPermissions.REVOKE_USER_SESSIONS;
+      const roles = runner.manager.getRepository(RoleEntity);
+      const custom = await roles.save(
+        roles.create({
+          key: 'custom-session-manager',
+          label: 'Custom',
+          protected: false,
+        }),
+      );
+      const permission = await runner.manager
+        .getRepository(PermissionEntity)
+        .findOneByOrFail({ key });
+      await runner.query(
+        'INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)',
+        [custom.id, permission.id],
+      );
+
+      await migration.down(runner);
+      const retained = await roles.findOneByOrFail({ id: custom.id });
+      expect(retained.permissions?.map(({ key }) => key)).toEqual([key]);
+    });
   });
 
   it('seeds only the current authorization catalog', async () => {
@@ -60,9 +176,19 @@ describe('fresh database baseline', () => {
         PERMISSIONS_SEED.map((permission) => permission.key).sort(),
       );
 
+      const managementKey =
+        UserAdministrationPermissions.MANAGE_PROTECTED_ACCOUNTS;
+      expect(
+        permissions.filter(({ key }) => key === managementKey),
+      ).toHaveLength(1);
+
       for (const seed of ROLES_SEED) {
         const role = roles.find((candidate) => candidate.key === seed.key)!;
 
+        expect(role.protected).toBe(seed.protected);
+        expect(role.permissions?.map(({ key }) => key)).not.toContain(
+          managementKey,
+        );
         expect(
           role.permissions?.map((permission) => permission.key).sort(),
         ).toEqual([...seed.permissions].sort());

@@ -1,7 +1,9 @@
+import { Exclude } from 'class-transformer';
 import { Column, Entity, Index, PrimaryColumn } from 'typeorm';
 
 @Entity('request_idempotency')
 export class IdempotencyEntity {
+  @Exclude()
   @PrimaryColumn({ type: 'char', length: 64 })
   public readonly scope_hash!: string;
 
@@ -15,6 +17,7 @@ export class IdempotencyEntity {
   @Column({ type: 'varchar', length: 512 })
   public readonly route!: string;
 
+  @Exclude()
   @Column({ type: 'char', length: 64 })
   public readonly fingerprint!: string;
 

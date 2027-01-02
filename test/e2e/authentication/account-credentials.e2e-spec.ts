@@ -139,7 +139,10 @@ describe('Authenticated credential and email changes', () => {
       actor_id: user.id,
       subject_id: user.id,
       session_id: current.response.body.user.session.id,
-      before: { metadata: { last_changed_password: null } },
+      before: {
+        identity: { password: '[REDACTED]' },
+        metadata: { last_changed_password: null },
+      },
       after: {
         metadata: {
           last_changed_password:
@@ -147,6 +150,7 @@ describe('Authenticated credential and email changes', () => {
         },
       },
       changes: {
+        identity: { password: { before: '[REDACTED]', after: '[REDACTED]' } },
         metadata: {
           last_changed_password: {
             before: null,
@@ -214,17 +218,22 @@ describe('Authenticated credential and email changes', () => {
       actor_id: user.id,
       session_id: session.response.body.user.session.id,
       before: {
-        identity: { email: '[CHANGED]' },
+        identity: { email: 'person@example.test', password: '[REDACTED]' },
         metadata: { last_changed_email: null },
       },
       after: {
-        identity: { email: '[CHANGED]' },
+        identity: { email: 'new.address@example.test', password: '[REDACTED]' },
         metadata: {
           last_changed_email: stored.metadata.last_changed_email!.toISOString(),
         },
       },
       changes: {
-        identity: { email: { before: '[CHANGED]', after: '[CHANGED]' } },
+        identity: {
+          email: {
+            before: 'person@example.test',
+            after: 'new.address@example.test',
+          },
+        },
         metadata: {
           last_changed_email: {
             before: null,
@@ -233,9 +242,7 @@ describe('Authenticated credential and email changes', () => {
         },
       },
     });
-    for (const address of ['person@example.test', 'new.address@example.test']) {
-      expect(JSON.stringify(audit)).not.toContain(address);
-    }
+    expect(audit.changes).not.toHaveProperty('identity.password');
     expect(
       (
         await suite.dataSource

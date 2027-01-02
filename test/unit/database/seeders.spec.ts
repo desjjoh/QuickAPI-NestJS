@@ -1,7 +1,27 @@
 import { DataSource, EntityManager } from 'typeorm';
 import { runSeedCommand, seedDatabase } from '@/database/seeders';
+import { logger } from '@/config/logger.config';
 
 describe('database seed runner', () => {
+  it('stays quiet for supported zones and propagates validation query failures', async () => {
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error('query failed'));
+    const source = {
+      transaction: async (work: (manager: EntityManager) => Promise<void>) =>
+        work({ query } as unknown as EntityManager),
+    } as unknown as DataSource;
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    try {
+      await seedDatabase(source, []);
+      expect(warn).not.toHaveBeenCalled();
+      await expect(seedDatabase(source, [])).rejects.toThrow('query failed');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('uses one transaction across groups and stops on failure', async () => {
     const failure = new Error('failed seed');
     const manager = {} as EntityManager;

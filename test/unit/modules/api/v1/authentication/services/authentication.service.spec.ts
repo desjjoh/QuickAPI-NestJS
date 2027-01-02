@@ -20,7 +20,6 @@ import {
   AUDIT_EVENT_MATRIX,
   AuditEventDomain,
 } from '@/config/audit-events.config';
-import { AuditRedactionService } from '@/modules/domain/audit/services/audit-redaction.service';
 
 describe('AuthService', () => {
   const res = {
@@ -51,7 +50,8 @@ describe('AuthService', () => {
         .mockResolvedValueOnce(session)
         .mockResolvedValue({ ...session, active: false }),
     };
-    const auditSvc = { record: jest.fn().mockResolvedValue({}) };
+    const record = jest.fn().mockResolvedValue({});
+    const auditSvc = { capture: jest.fn(() => ({ record })), record };
     const mfaSvc = {
       createSignInChallenge: jest.fn().mockResolvedValue(null),
       verifyChallenge: jest.fn().mockResolvedValue(user),
@@ -83,7 +83,23 @@ describe('AuthService', () => {
     await expect(service.signIn(user, res)).resolves.toBe(tokens);
     expect(userSvc.recordSignIn).toHaveBeenCalledWith(user);
     expect(refreshSvc.issueTokens).toHaveBeenCalledWith(updated, res);
+    expect(auditSvc.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          last_sign_in: null,
+          last_changed_mfa: null,
+          mfa_enabled: false,
+        }),
+      }),
+    );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          last_sign_in: signedInAt,
+          last_changed_mfa: null,
+          mfa_enabled: false,
+        }),
+      }),
       expect.objectContaining({
         event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_IN_SUCCEEDED,
         domain: AuditEventDomain.IDENTITY,
@@ -96,35 +112,9 @@ describe('AuthService', () => {
         resourceId: user.id,
         source: 'http',
         metadata: {},
-        before: expect.objectContaining({
-          metadata: expect.objectContaining({
-            last_sign_in: null,
-            last_changed_mfa: null,
-            mfa_enabled: false,
-          }),
-        }),
-        after: expect.objectContaining({
-          metadata: expect.objectContaining({
-            last_sign_in: signedInAt.toISOString(),
-            last_changed_mfa: null,
-            mfa_enabled: false,
-          }),
-        }),
         meaningfulWithoutChanges: true,
       }),
     );
-    const input = auditSvc.record.mock.calls[0][0];
-    expect(
-      new AuditRedactionService().redactDiff(
-        input.resourceType,
-        input.before,
-        input.after,
-      ).changes,
-    ).toEqual({
-      metadata: {
-        last_sign_in: { before: null, after: signedInAt.toISOString() },
-      },
-    });
   });
 
   it('publishes the issued session to request context', async () => {
@@ -144,21 +134,11 @@ describe('AuthService', () => {
 
     await service.completeSignIn(user, res);
 
+    expect(auditSvc.capture).toHaveBeenCalledWith(expect.any(Object));
     expect(auditSvc.record).toHaveBeenCalledWith(
-      expect.objectContaining({
-        before: expect.any(Object),
-        after: expect.any(Object),
-        meaningfulWithoutChanges: true,
-      }),
+      expect.any(Object),
+      expect.objectContaining({ meaningfulWithoutChanges: true }),
     );
-    const input = auditSvc.record.mock.calls[0][0];
-    expect(
-      new AuditRedactionService().redactDiff(
-        input.resourceType,
-        input.before,
-        input.after,
-      ).changes,
-    ).toEqual({});
   });
 
   it('passes request context when issuing tokens for an ordinary sign-in', async () => {
@@ -225,6 +205,7 @@ describe('AuthService', () => {
     expect(refreshSvc.issueTokens).toHaveBeenCalledWith(user, res);
     expect(auditSvc.record).toHaveBeenCalledTimes(1);
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.anything(),
       expect.objectContaining({
         event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_IN_SUCCEEDED,
         resourceType: 'identity.user',
@@ -269,22 +250,16 @@ describe('AuthService', () => {
     const { service, refreshSvc, auditSvc } = setup();
     await expect(service.signOut(user, session, res)).resolves.toBeUndefined();
     expect(refreshSvc.revokeTokens).toHaveBeenCalledWith(session, res);
+    expect(auditSvc.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ active: true }),
+    );
     expect(auditSvc.record).toHaveBeenCalledWith(
+      expect.objectContaining({ active: false }),
       expect.objectContaining({
         event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_OUT_COMPLETED,
         resourceId: session.id,
-        before: expect.objectContaining({ active: true }),
-        after: expect.objectContaining({ active: false }),
       }),
     );
-    const input = auditSvc.record.mock.calls[0][0];
-    expect(
-      new AuditRedactionService().redactDiff(
-        input.resourceType,
-        input.before,
-        input.after,
-      ).changes,
-    ).toEqual({ active: { before: true, after: false } });
   });
 
   it('does not audit an ordinary refresh failure after token issuance fails', async () => {

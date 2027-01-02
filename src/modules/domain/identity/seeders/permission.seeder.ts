@@ -66,12 +66,24 @@ export const PERMISSIONS_SEED: PermissionSeed[] = [
     description: 'Allows removal or deactivation of user accounts.',
   },
   {
+    key: String(UserAdministrationPermissions.REVOKE_USER_SESSIONS),
+    label: 'Revoke user sessions',
+    description: 'Allows revoking all active sessions for a user account.',
+  },
+  {
     key: String(
       UserAdministrationPermissions.READ_ADMINISTRATION_USER_ACTIVITY,
     ),
     label: 'Read administration user activity',
     description:
       'Allows viewing retained audit and security activity for user accounts.',
+  },
+
+  {
+    key: String(UserAdministrationPermissions.MANAGE_PROTECTED_ACCOUNTS),
+    label: 'Manage protected accounts',
+    description:
+      'Allows managing protected accounts when the action is permitted.',
   },
 
   // AUDIT ADMINISTRATION

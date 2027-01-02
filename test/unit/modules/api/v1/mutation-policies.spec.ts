@@ -11,7 +11,11 @@ import { IdempotencyInterceptor } from '@/common/interceptors/idempotency.interc
 import { SecurityTransactionInterceptor } from '@/common/interceptors/security-transaction.interceptor';
 import { ProfileApiController } from '@/modules/api/v1/account/controllers/profile.controller';
 import { PERMISSIONS_KEY } from '@/common/decorators/permissions.decorator';
-import { AccountManagementPermissions } from '@/config/permissions.config';
+import { UserAdministrationController } from '@/modules/api/v1/administration/controllers/users.controller';
+import {
+  AccountManagementPermissions,
+  UserAdministrationPermissions,
+} from '@/config/permissions.config';
 import {
   IDEMPOTENCY_OPERATION,
   SECURITY_OPERATION,
@@ -69,6 +73,17 @@ const mutations = [...controllers].flatMap((controller) =>
 );
 
 describe('HTTP mutation policy inventory', () => {
+  it('requires the dedicated grant and replay operation for administrative session revocation', () => {
+    const handler = UserAdministrationController.prototype.revokeUserSessions;
+
+    expect(Reflect.getMetadata(PERMISSIONS_KEY, handler)).toEqual([
+      UserAdministrationPermissions.REVOKE_USER_SESSIONS,
+    ]);
+    expect(Reflect.getMetadata(IDEMPOTENCY_OPERATION, handler)).toBe(
+      'identity.administration.user.revoke_sessions',
+    );
+  });
+
   it('discovers the mounted mutation controllers', () => {
     expect(mutations.length).toBeGreaterThan(0);
   });

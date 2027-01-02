@@ -1,3 +1,5 @@
+import { AuditDiffService } from '@/modules/domain/audit/services/audit-diff.service';
+import dataSource from '@/database/typeorm.datasource';
 import { repositoryFixture } from '@/../test/helpers/repository.fixture';
 import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
@@ -27,6 +29,7 @@ describe('audit correlation with idempotent execution', () => {
       ) as never,
       new AuditRedactionService(),
       new RequestContext(),
+      new AuditDiffService(dataSource),
     );
     const record = () =>
       audit.record(

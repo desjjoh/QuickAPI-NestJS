@@ -32,7 +32,6 @@ import {
   MfaMethod,
 } from '@/modules/domain/identity/entities/mfa.entity';
 import { EmailVerificationService } from '@/modules/domain/identity/services/email-verification.service';
-import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 import {
   getClearRefreshCookieOptions,
   getRefreshCookieName,
@@ -79,7 +78,7 @@ export class MeApiService {
       dto.password,
       manager,
     );
-    const before = identityUserSnapshot(current);
+    const audit = this.auditSvc.capture(current);
 
     await this.lifecycle.deleteUser(current, manager, lifecycle);
     const after = await this.userSvc.findIncludingDeletedOrFail(
@@ -87,7 +86,8 @@ export class MeApiService {
       manager,
     );
 
-    await this.auditSvc.record(
+    await audit.record(
+      after,
       {
         event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].ACCOUNT_DELETED,
         domain: AuditEventDomain.IDENTITY,
@@ -99,9 +99,6 @@ export class MeApiService {
         resourceId: userId,
         source: AuditSource.HTTP,
         metadata: {},
-        before,
-        after: identityUserSnapshot(after),
-        includeSnapshotContext: true,
       },
       manager,
     );
@@ -116,14 +113,14 @@ export class MeApiService {
     await this.credentials.validateUser(user.identity.email, dto.password);
 
     if (!dto.enabled) {
-      const before = identityUserSnapshot(
+      const audit = this.auditSvc.capture(
         await this.userSvc.findByIdOrFail(user.id),
       );
 
       await this.mfaSvc.disable(user);
       const updated = await this.credentials.recordMfaChanged(user, false);
 
-      await this.auditSvc.record({
+      await audit.record(updated, {
         event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].MFA_DISABLED,
         domain: AuditEventDomain.IDENTITY,
         actorType: AuditActorType.USER,
@@ -134,8 +131,6 @@ export class MeApiService {
         resourceId: user.id,
         source: AuditSource.HTTP,
         metadata: {},
-        before,
-        after: identityUserSnapshot(updated),
         meaningfulWithoutChanges: true,
       });
 
@@ -166,7 +161,7 @@ export class MeApiService {
     if (challengeUser.id !== user.id)
       throw new UnauthorizedException('Invalid MFA challenge.');
 
-    const before = identityUserSnapshot(
+    const audit = this.auditSvc.capture(
       await this.userSvc.findByIdOrFail(user.id),
     );
 
@@ -174,7 +169,7 @@ export class MeApiService {
     const updated = await this.credentials.recordMfaChanged(user, true);
 
     await this.refreshSvc.revokeOtherSessions(user.id, currentSession.id);
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].MFA_ENABLED,
       domain: AuditEventDomain.IDENTITY,
       actorType: AuditActorType.USER,
@@ -186,8 +181,6 @@ export class MeApiService {
       sessionId: currentSession.id,
       source: AuditSource.HTTP,
       metadata: {},
-      before,
-      after: identityUserSnapshot(updated),
       meaningfulWithoutChanges: true,
     });
   }
@@ -225,7 +218,7 @@ export class MeApiService {
     res: Response,
   ): Promise<JWTDto> {
     const current = await this.userSvc.findByIdOrFail(user.id);
-    const before = identityUserSnapshot(current);
+    const audit = this.auditSvc.capture(current);
     const previousEmail = current.identity.email;
     const updated = await this.evSvc.verifyEmail(
       dto.challenge_id,
@@ -242,7 +235,7 @@ export class MeApiService {
         'New email address must be different from the current email address.',
       );
 
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event:
         AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].EMAIL_CHANGE_COMPLETED,
       domain: AuditEventDomain.IDENTITY,
@@ -255,8 +248,6 @@ export class MeApiService {
       sessionId: currentSession.id,
       source: 'http',
       metadata: {},
-      before,
-      after: identityUserSnapshot(updated),
     });
 
     return this.refreshSvc.issueTokens(updated, res, currentSession);
@@ -271,7 +262,7 @@ export class MeApiService {
     await this.credentials.validateUser(user.identity.email, dto.password);
 
     const hashed = await this.credentials.hashPassword(dto.confirm);
-    const before = identityUserSnapshot(
+    const audit = this.auditSvc.capture(
       await this.userSvc.findByIdOrFail(user.id),
     );
 
@@ -281,7 +272,7 @@ export class MeApiService {
 
     const updated = await this.credentials.recordPasswordChanged(user);
 
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].PASSWORD_CHANGED,
       domain: AuditEventDomain.IDENTITY,
       actorType: AuditActorType.USER,
@@ -293,8 +284,6 @@ export class MeApiService {
       sessionId: currentSession.id,
       source: AuditSource.HTTP,
       metadata: {},
-      before,
-      after: identityUserSnapshot(updated),
       meaningfulWithoutChanges: true,
     });
 

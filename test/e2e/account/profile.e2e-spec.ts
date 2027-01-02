@@ -19,7 +19,7 @@ import { ImageEntity } from '@/modules/domain/media/entities/image.entity';
 import { UserPhoneEntity } from '@/modules/domain/identity/entities/phone.entity';
 import { UserAddressEntity } from '@/modules/domain/identity/entities/address.entity';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
-import { AuditService } from '@/modules/domain/audit/services/audit.service';
+import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import { IdempotencyEntity } from '@/modules/system/idempotency/entities/idempotency.entity';
 import { StorageDeletionIntentEntity } from '@/modules/system/storage-cleanup/entities/storage-deletion-intent.entity';
 import { StorageObjectEntity } from '@/modules/system/storage/entities/storage-object.entity';
@@ -226,6 +226,32 @@ describe('authenticated account profile lifecycle', () => {
         .findBy({ event: mutation.event, actor_id: auth.user.id });
 
       expect(events).toHaveLength(2);
+      const initial = events.find(
+        (row) => row.idempotency_key === 'setting-first',
+      )!;
+      expect(initial.before).toMatchObject({
+        id: auth.user.profile.id,
+        contact: { phone: null, address: null },
+        personal: { dob: auth.user.profile.personal.dob },
+      });
+      expect(initial.after).toMatchObject({
+        id: auth.user.profile.id,
+        contact: { phone: null, address: null },
+      });
+      expect(initial.changes).not.toHaveProperty('contact');
+      if (mutation.suffix === '')
+        expect(initial.changes).toMatchObject({
+          name: { first: { after: 'First' } },
+          personal: { dob: { after: '1991-02-03' } },
+        });
+      if ('country_id' in mutation.first)
+        expect(initial.changes).toMatchObject({
+          region: { country: { after: mutation.first.country_id } },
+        });
+      if ('timezone_id' in mutation.first)
+        expect(initial.changes).toMatchObject({
+          region: { timezone: { after: mutation.first.timezone_id } },
+        });
       expect(events.map((event) => event.idempotency_key).sort()).toEqual([
         'setting-first',
         'setting-later',
@@ -323,9 +349,9 @@ describe('authenticated account profile lifecycle', () => {
       const before = profileState(
         await users.findOneByOrFail({ id: auth.user.id }),
       );
-      const audit = app.get(AuditService);
+      const audit = app.get(AuditRepository);
       const failure = jest
-        .spyOn(audit, 'record')
+        .spyOn(audit, 'insert')
         .mockRejectedValueOnce(new Error('injected audit failure'));
       const send = () => {
         const pending = auth.agent[mutation.method](
@@ -492,6 +518,54 @@ describe('authenticated account profile lifecycle', () => {
       .set(auth.headers)
       .send({ ...address, city: '' })
       .expect(422);
+    const audits = suite.dataSource.getRepository(AuditEventEntity);
+    const row = (event: IdentityAuditEvents) =>
+      audits.findOneByOrFail({ event, subject_id: auth.user.id });
+    expect(await row(IdentityAuditEvents.PROFILE_PHONE_CREATED)).toMatchObject({
+      before: {},
+      after: {
+        phone_calling_code: '+1',
+        phone_e164: '+14165551234',
+        country: country.id,
+      },
+    });
+    expect(await row(IdentityAuditEvents.PROFILE_PHONE_UPDATED)).toMatchObject({
+      before: { country: country.id },
+      after: { country: country.id },
+      changes: {
+        phone_e164: { before: '+14165551234', after: '+16135559876' },
+      },
+    });
+    expect(await row(IdentityAuditEvents.PROFILE_PHONE_REMOVED)).toMatchObject({
+      before: { phone_e164: '+16135559876' },
+      after: {},
+      changes: { phone_e164: { after: null } },
+    });
+    expect(
+      await row(IdentityAuditEvents.PROFILE_ADDRESS_CREATED),
+    ).toMatchObject({
+      before: {},
+      after: {
+        city: 'Ottawa',
+        region: region.id,
+        country: country.id,
+        postal_code: address.postal_code,
+      },
+    });
+    const update = await row(IdentityAuditEvents.PROFILE_ADDRESS_UPDATED);
+    expect(update).toMatchObject({
+      before: { postal_code: address.postal_code },
+      after: { postal_code: address.postal_code },
+      changes: { city: { before: 'Ottawa', after: 'Toronto' } },
+    });
+    expect(update.changes).not.toHaveProperty('postal_code');
+    expect(
+      await row(IdentityAuditEvents.PROFILE_ADDRESS_REMOVED),
+    ).toMatchObject({
+      before: { city: 'Toronto' },
+      after: {},
+      changes: { city: { after: null } },
+    });
   });
 
   it('uploads, replaces, and removes an avatar without external storage', async () => {
@@ -530,10 +604,33 @@ describe('authenticated account profile lifecycle', () => {
     await drainStorageCleanup(app);
     expect(storage.objects.has(firstKey)).toBe(false);
     expect(storage.objects.has(secondKey)).toBe(true);
+    const audits = suite.dataSource.getRepository(AuditEventEntity);
+    const row = (event: IdentityAuditEvents) =>
+      audits.findOneByOrFail({ event, subject_id: auth.user.id });
+    expect(
+      await row(IdentityAuditEvents.PROFILE_AVATAR_ASSIGNED),
+    ).toMatchObject({
+      before: {},
+      after: { storage_key: firstKey, width: 256 },
+    });
+    expect(
+      await row(IdentityAuditEvents.PROFILE_AVATAR_REPLACED),
+    ).toMatchObject({
+      before: { storage_key: firstKey },
+      after: { storage_key: secondKey },
+      changes: { storage_key: { before: firstKey, after: secondKey } },
+    });
     await auth.agent
       .delete(`${ACCOUNT}/profile/avatar`)
       .set(auth.headers)
       .expect(200);
+    expect(await row(IdentityAuditEvents.PROFILE_AVATAR_REMOVED)).toMatchObject(
+      {
+        before: { storage_key: secondKey },
+        after: {},
+        changes: { storage_key: { after: null } },
+      },
+    );
     await drainStorageCleanup(app);
     expect(storage.objects.size).toBe(0);
   });
@@ -682,7 +779,7 @@ describe('authenticated account profile lifecycle', () => {
 
       if (failure === 'audit') {
         jest
-          .spyOn(app.get(AuditService), 'record')
+          .spyOn(app.get(AuditRepository), 'insert')
           .mockRejectedValueOnce(new Error('private audit failure'));
       } else {
         jest
@@ -906,7 +1003,7 @@ describe('authenticated account profile lifecycle', () => {
         .set('Idempotency-Key', 'rollback')
         .attach('avatar', PNG, 'avatar.png');
     jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('simulated audit failure'));
     await upload().expect(500);
     expect(storage.objects.size).toBe(1);
@@ -1043,22 +1140,25 @@ describe('authenticated account profile lifecycle', () => {
       resource_id: original.user.id,
       before: {
         id: original.user.id,
-        status: { key: 'active' },
-        identity: { email: '[CHANGED]' },
-        profile: { media: { avatar_id: originalImage.id } },
+        status: original.user.status.id,
+        identity: {
+          email: original.user.identity.email,
+          password: '[REDACTED]',
+        },
+        profile: { media: { avatar: originalImage.id } },
         metadata: { deleted_at: null },
       },
       after: {
         id: original.user.id,
-        status: { key: 'deleted' },
-        identity: { email: '[CHANGED]' },
-        profile: { media: { avatar_id: null } },
+        status: tombstone.status.id,
+        identity: { email: tombstone.identity.email, password: '[REDACTED]' },
+        profile: { media: { avatar: null } },
         metadata: { deleted_at: tombstone.metadata.deleted_at!.toISOString() },
       },
       changes: {
-        status: { key: { before: 'active', after: 'deleted' } },
+        status: { before: original.user.status.id, after: tombstone.status.id },
         profile: {
-          media: { avatar_id: { before: originalImage.id, after: null } },
+          media: { avatar: { before: originalImage.id, after: null } },
         },
         metadata: {
           deleted_at: {
@@ -1066,10 +1166,14 @@ describe('authenticated account profile lifecycle', () => {
             after: tombstone.metadata.deleted_at!.toISOString(),
           },
         },
-        identity: { email: { before: '[CHANGED]', after: '[CHANGED]' } },
+        identity: {
+          email: {
+            before: original.user.identity.email,
+            after: tombstone.identity.email,
+          },
+        },
       },
     });
-    expect(JSON.stringify(event)).not.toContain(original.user.identity.email);
     expect(
       await suite.dataSource
         .getRepository(ImageEntity)
@@ -1117,7 +1221,7 @@ describe('authenticated account profile lifecycle', () => {
       .expect(201);
     const key = uploaded.body.profile.media.avatar.storage_key as string;
     const audit = jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('audit unavailable'));
     const remove = () =>
       auth.agent

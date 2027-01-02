@@ -21,10 +21,6 @@ import { UserSessionEntity } from '@/modules/domain/identity/entities/session.en
 import { MfaService } from '@/modules/domain/identity/services/mfa.service';
 import { MfaChallengePurpose } from '@/modules/domain/identity/entities/mfa.entity';
 import { MfaMethod } from '@/modules/domain/identity/entities/mfa.entity';
-import {
-  identitySessionSnapshot,
-  identityUserSnapshot,
-} from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 
 import { MfaChallengeResponseDto } from '../models/mfa.model';
 
@@ -66,9 +62,9 @@ export class AuthService {
     options: CompleteSignInOptions = {},
   ): Promise<JWTDto> {
     const current = await this.credentials.currentUser(user);
-    const before = identityUserSnapshot(current);
+    const audit =
+      options.recordAudit === false ? null : this.auditSvc.capture(current);
     const updated = await this.credentials.recordSignIn(current);
-    const after = identityUserSnapshot(updated);
     const tokens = await (req
       ? this.refreshSvc.issueTokens(updated, res, undefined, req)
       : this.refreshSvc.issueTokens(updated, res));
@@ -76,23 +72,20 @@ export class AuthService {
 
     this.requestContext.set('sessionId', sessionId);
 
-    if (options.recordAudit !== false)
-      await this.auditSvc.record({
-        event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_IN_SUCCEEDED,
-        domain: AuditEventDomain.IDENTITY,
-        actorType: AuditActorType.USER,
-        actorId: user.id,
-        subjectType: AuditSubjectType.USER,
-        subjectId: user.id,
-        sessionId,
-        resourceType: AuditResourceType.IDENTITY_USER,
-        resourceId: user.id,
-        source: AuditSource.HTTP,
-        metadata: {},
-        before,
-        after,
-        meaningfulWithoutChanges: true,
-      });
+    await audit?.record(updated, {
+      event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_IN_SUCCEEDED,
+      domain: AuditEventDomain.IDENTITY,
+      actorType: AuditActorType.USER,
+      actorId: user.id,
+      subjectType: AuditSubjectType.USER,
+      subjectId: user.id,
+      sessionId,
+      resourceType: AuditResourceType.IDENTITY_USER,
+      resourceId: user.id,
+      source: AuditSource.HTTP,
+      metadata: {},
+      meaningfulWithoutChanges: true,
+    });
 
     return tokens;
   }
@@ -133,15 +126,14 @@ export class AuthService {
       throw new UnauthorizedException(
         'Authenticated session no longer exists.',
       );
-    const before = identitySessionSnapshot(current, user.id);
+    const audit = this.auditSvc.capture(current);
 
     await this.refreshSvc.revokeTokens(current, res);
     const updated = await this.refreshSvc.sessionForAudit(user.id, session.id);
 
     if (!updated) throw new Error('Revoked session audit reload failed.');
-    const after = identitySessionSnapshot(updated, user.id);
 
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_OUT_COMPLETED,
       domain: AuditEventDomain.IDENTITY,
       actorType: AuditActorType.USER,
@@ -153,8 +145,6 @@ export class AuthService {
       resourceId: session.id,
       source: AuditSource.HTTP,
       metadata: {},
-      before,
-      after,
       meaningfulWithoutChanges: true,
     });
   }

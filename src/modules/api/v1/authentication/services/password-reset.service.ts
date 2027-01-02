@@ -24,7 +24,6 @@ import { AccountPasswordChangedTemplate } from '@/modules/system/email/templates
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { RefreshService } from '@/modules/domain/identity/services/refresh.service';
-import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 import {
   generateVerificationCode,
   hashIdentityToken,
@@ -130,7 +129,7 @@ export class PasswordResetService {
 
     this.credentials.assertCanAuthenticate(user);
     const current = await this.credentials.currentUser(user);
-    const before = identityUserSnapshot(current);
+    const audit = this.auditSvc.capture(current);
 
     const hashed: string = await this.credentials.hashPassword(password);
 
@@ -139,7 +138,7 @@ export class PasswordResetService {
 
     await this.refreshSvc.revokeAllSessions(user.id);
 
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event:
         AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].PASSWORD_RESET_COMPLETED,
       domain: AuditEventDomain.IDENTITY,
@@ -151,8 +150,6 @@ export class PasswordResetService {
       resourceId: user.id,
       source: 'http',
       metadata: {},
-      before,
-      after: identityUserSnapshot(updated),
       meaningfulWithoutChanges: true,
     });
 

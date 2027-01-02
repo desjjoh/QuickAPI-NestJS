@@ -29,7 +29,11 @@ describe('user administration idempotency HTTP contracts', () => {
   const store = idempotencyTestStore();
   const service = {
     removeUser: jest.fn(
-      async (_id: string, body: { expected_version: number }) => {
+      async (
+        _actor: { id: string },
+        _id: string,
+        body: { expected_version: number },
+      ) => {
         if (deleted) throw new NotFoundException();
         if (body.expected_version !== version) throw new ConflictException();
         deleted = true;
@@ -100,6 +104,7 @@ describe('user administration idempotency HTTP contracts', () => {
     for (let attempt = 0; attempt < 2; attempt++)
       expect((await remove().expect(204)).text).toBe('');
     expect(service.removeUser).toHaveBeenCalledTimes(1);
+    expect(service.removeUser).toHaveBeenCalledWith({ id: 'admin' }, id, body);
     await request(app.getHttpServer())
       .post(`/users/${id}/delete`)
       .set('Authorization', 'admin')

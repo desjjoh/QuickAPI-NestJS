@@ -10,7 +10,7 @@ import {
   ManyToOne,
   OneToMany,
 } from 'typeorm';
-import { Exclude } from 'class-transformer';
+import { Exclude, Type } from 'class-transformer';
 
 import { BaseEntity } from '@/common/entities/base.entity';
 import { RoleEntity } from '@/modules/domain/identity/entities/role.entity';
@@ -75,6 +75,7 @@ export class UserEntity extends BaseEntity {
   @Column({ type: 'int', unsigned: true, default: 1 })
   public readonly administration_version!: number;
 
+  @Type(() => Identity)
   @Column(() => Identity, { prefix: false })
   public readonly identity!: Identity;
 

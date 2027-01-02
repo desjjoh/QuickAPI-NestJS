@@ -22,7 +22,6 @@ import { MfaMethod } from '@/modules/domain/identity/entities/mfa.entity';
 import { AuditService } from '@/modules/domain/audit/services/audit.service';
 import { EmailVerificationService } from '@/modules/domain/identity/services/email-verification.service';
 import { JWTDto } from '@/modules/domain/identity/models/jwt.model';
-import { identityUserSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 
 import {
   RegisterDto,
@@ -106,12 +105,10 @@ export class RegistrationService {
   ): Promise<JWTDto> {
     const user = await this.emailSvc.verifyRegistrationToken(challengeId, code);
     const tokens = await issueSession(user);
-    const after = identityUserSnapshot(
-      await this.userSvc.findByIdOrFail(user.id),
-    );
+    const after = await this.userSvc.findByIdOrFail(user.id);
     const sessionId = tokens.user.session!.id;
 
-    await this.auditSvc.record({
+    await this.auditSvc.capture(null).record(after, {
       event:
         AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY]
           .REGISTRATION_VERIFICATION_SUCCEEDED,
@@ -125,8 +122,6 @@ export class RegistrationService {
       resourceId: user.id,
       source: AuditSource.HTTP,
       metadata: {},
-      before: {},
-      after,
     });
 
     return tokens;

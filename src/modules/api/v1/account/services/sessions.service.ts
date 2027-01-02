@@ -10,7 +10,6 @@ import {
   AUDIT_EVENT_MATRIX,
 } from '@/config/audit-events.config';
 
-import { identitySessionSnapshot } from '@/modules/domain/audit/snapshots/identity-audit.snapshot';
 import { RefreshService } from '@/modules/domain/identity/services/refresh.service';
 import { UserEntity } from '@/modules/domain/identity/entities/user.entity';
 import { UserSessionEntity } from '@/modules/domain/identity/entities/session.entity';
@@ -42,7 +41,7 @@ export class SessionsApiService {
 
     if (!target) throw new NotFoundException('Session not found.');
 
-    const before = identitySessionSnapshot(target, user.id);
+    const audit = this.auditSvc.capture(target);
 
     if (currentSession.id === sessionId) {
       await this.refreshSvc.revokeTokens(target, res);
@@ -54,7 +53,7 @@ export class SessionsApiService {
 
     if (!updated)
       throw new NotFoundException('Session not found after revocation.');
-    await this.auditSvc.record({
+    await audit.record(updated, {
       event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SESSION_REVOKED,
       domain: AuditEventDomain.IDENTITY,
       actorType: AuditActorType.USER,
@@ -66,39 +65,36 @@ export class SessionsApiService {
       sessionId: currentSession.id,
       source: AuditSource.HTTP,
       metadata: {},
-      before,
-      after: identitySessionSnapshot(updated, user.id),
       meaningfulWithoutChanges: true,
     });
   }
 
   public async revokeAll(user: UserEntity, res: Response): Promise<void> {
-    const sessionIds = (await this.refreshSvc.findSessions(user.id)).map(
-      ({ id }) => id,
+    const sessions = await this.refreshSvc.findSessions(user.id);
+    const audit = this.auditSvc.capture(
+      Object.assign(new UserEntity(), user, { sessions }),
     );
-
-    const before = { id: user.id, sessions: [...sessionIds] };
 
     await this.refreshSvc.revokeAllSessions(user.id, res);
 
-    const remainingSessionIds = (
-      await this.refreshSvc.findSessions(user.id)
-    ).map(({ id }) => id);
+    const remaining = await this.refreshSvc.findSessions(user.id);
 
-    await this.auditSvc.record({
-      event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].ALL_SESSIONS_REVOKED,
-      domain: AuditEventDomain.IDENTITY,
-      actorType: AuditActorType.USER,
-      actorId: user.id,
-      subjectType: AuditSubjectType.USER,
-      subjectId: user.id,
-      resourceType: AuditResourceType.IDENTITY_USER,
-      resourceId: user.id,
-      source: AuditSource.HTTP,
-      metadata: {},
-      before,
-      after: { id: user.id, sessions: remainingSessionIds },
-      meaningfulWithoutChanges: true,
-    });
+    await audit.record(
+      Object.assign(new UserEntity(), user, { sessions: remaining }),
+      {
+        event:
+          AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].ALL_SESSIONS_REVOKED,
+        domain: AuditEventDomain.IDENTITY,
+        actorType: AuditActorType.USER,
+        actorId: user.id,
+        subjectType: AuditSubjectType.USER,
+        subjectId: user.id,
+        resourceType: AuditResourceType.IDENTITY_USER,
+        resourceId: user.id,
+        source: AuditSource.HTTP,
+        metadata: {},
+        meaningfulWithoutChanges: true,
+      },
+    );
   }
 }

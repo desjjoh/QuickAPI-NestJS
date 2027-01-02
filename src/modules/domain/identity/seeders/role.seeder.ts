@@ -22,6 +22,7 @@ export type RoleSeed = {
   key: ROLE_KEYS;
   label: string;
   description: string;
+  protected: boolean;
   permissions: string[];
 };
 
@@ -31,17 +32,20 @@ export const ROLES_SEED: RoleSeed[] = [
     label: 'System Administrator',
     description:
       'Full system access. Bypasses all permission checks through override capability.',
+    protected: true,
     permissions: [SystemPermissions.HAS_ALL_PERMISSIONS],
   },
   {
     key: ROLE_KEYS.ADMINISTRATOR,
     label: 'Administrator',
     description: 'Administrative access to manage users and retained activity.',
+    protected: true,
     permissions: [
-      ...Object.values(UserAdministrationPermissions).filter(
-        (permission) =>
-          permission !== UserAdministrationPermissions.DELETE_USERS,
-      ),
+      UserAdministrationPermissions.CREATE_USERS,
+      UserAdministrationPermissions.READ_USERS,
+      UserAdministrationPermissions.UPDATE_USERS,
+      UserAdministrationPermissions.REVOKE_USER_SESSIONS,
+      UserAdministrationPermissions.READ_ADMINISTRATION_USER_ACTIVITY,
       AuditPermissions.SEARCH_AUDIT,
       AuditPermissions.READ_AUDIT_DETAIL,
     ],
@@ -50,6 +54,7 @@ export const ROLES_SEED: RoleSeed[] = [
     key: ROLE_KEYS.USER,
     label: 'User',
     description: 'Default role assigned to active user accounts.',
+    protected: false,
     permissions: [
       AccountManagementPermissions.UPDATE_ACCOUNT,
       AccountManagementPermissions.DELETE_ACCOUNT,
@@ -93,9 +98,12 @@ export class RoleSeeder implements Seeder {
           (permission) => !assignedPermissionKeys.has(permission.key),
         );
 
-        if (missingPermissions.length > 0) {
+        const requiresProtection = seed.protected && !existingRole.protected;
+
+        if (requiresProtection || missingPermissions.length > 0) {
           const updatedRole = roleRepository.create({
             ...existingRole,
+            protected: existingRole.protected || seed.protected,
             permissions: [
               ...(existingRole.permissions ?? []),
               ...missingPermissions,
@@ -113,6 +121,7 @@ export class RoleSeeder implements Seeder {
         key: seed.key,
         label: seed.label,
         description: seed.description ?? null,
+        protected: seed.protected,
         permissions,
       });
 

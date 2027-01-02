@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-export class Baseline1793456255725 implements MigrationInterface {
-  name = 'Baseline1793456255725';
+export class Baseline1798642737739 implements MigrationInterface {
+  name = 'Baseline1798642737739';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`
@@ -245,13 +245,6 @@ export class Baseline1793456255725 implements MigrationInterface {
                 \`user_agent\` text NULL,
                 \`origin\` varchar(2048) NULL,
                 \`userId\` varchar(16) NOT NULL,
-                \`country_code\` varchar(2) NULL,
-                \`country_name\` varchar(255) NULL,
-                \`region_code\` varchar(16) NULL,
-                \`region_name\` varchar(255) NULL,
-                \`city\` varchar(255) NULL,
-                \`source\` varchar(16) NULL,
-                \`resolved_at\` datetime NULL,
                 PRIMARY KEY (\`id\`)
             ) ENGINE = InnoDB
         `);
@@ -296,6 +289,17 @@ export class Baseline1793456255725 implements MigrationInterface {
                 \`expires_at\` datetime(3) NULL,
                 INDEX \`IDX_storage_objects_reconcile\` (\`state\`, \`expires_at\`),
                 PRIMARY KEY (\`storage_key\`)
+            ) ENGINE = InnoDB
+        `);
+    await queryRunner.query(`
+            CREATE TABLE \`audit_interval_totals\` (
+                \`id\` varchar(16) NOT NULL,
+                \`createdAt\` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+                \`updatedAt\` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+                \`interval_start\` datetime NOT NULL,
+                \`event_count\` int UNSIGNED NOT NULL,
+                UNIQUE INDEX \`IDX_audit_interval_totals_interval_start\` (\`interval_start\`),
+                PRIMARY KEY (\`id\`)
             ) ENGINE = InnoDB
         `);
     await queryRunner.query(`
@@ -367,7 +371,7 @@ export class Baseline1793456255725 implements MigrationInterface {
     await queryRunner.query(`
             CREATE TABLE \`request_idempotency\` (
                 \`scope_hash\` char(64) NOT NULL,
-                \`actor_id\` varchar(128) NOT NULL,
+                \`actor_id\` varchar(128) NULL,
                 \`operation\` varchar(128) NOT NULL,
                 \`route\` varchar(512) NOT NULL,
                 \`fingerprint\` char(64) NOT NULL,
@@ -630,6 +634,12 @@ export class Baseline1793456255725 implements MigrationInterface {
         `);
     await queryRunner.query(`
             DROP TABLE \`activity_audits\`
+        `);
+    await queryRunner.query(`
+            DROP INDEX \`IDX_audit_interval_totals_interval_start\` ON \`audit_interval_totals\`
+        `);
+    await queryRunner.query(`
+            DROP TABLE \`audit_interval_totals\`
         `);
     await queryRunner.query(`
             DROP INDEX \`IDX_storage_objects_reconcile\` ON \`storage_objects\`

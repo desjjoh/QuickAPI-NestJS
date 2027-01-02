@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import { QueryFailedError } from 'typeorm';
 import { runInTransaction } from '@/common/helpers/transaction.helper';
+import { logger } from '@/config/logger.config';
 import {
   AuditActorType,
   AuditEventDomain,
@@ -56,6 +57,7 @@ describe('audit interval totals', () => {
     ['Asia/Kolkata', '2026-03-08T18:30:00Z'],
     ['America/Toronto', '2026-03-09T04:00:00Z'],
     ['UTC', '2026-03-09T00:00:00Z'],
+    ['Invalid/Retained', '2026-03-09T00:00:00Z'],
   ])(
     'splits adjacent intervals at midnight in %s without raw events',
     async (zone, midnight) => {
@@ -72,12 +74,27 @@ describe('audit interval totals', () => {
       );
       expect(await eventCount()).toBe(0);
       const metrics = suite.app.get(AdministrationMetricsService);
-      expect(await metrics.readAudits(zone, start)).toEqual({
-        startDate: '2025-03-09',
-        endDate: '2026-03-09',
-        counts: { '2026-03-08': 3, '2026-03-09': 5 },
-        totals: { last7Days: 8, last30Days: 8, lastYear: 8 },
-      });
+      const warn = jest
+        .spyOn(logger, 'warn')
+        .mockImplementation(() => undefined);
+      try {
+        expect(await metrics.readAudits(zone, start)).toEqual({
+          startDate: '2025-03-09',
+          endDate: '2026-03-09',
+          counts: { '2026-03-08': 3, '2026-03-09': 5 },
+          totals: { last7Days: 8, last30Days: 8, lastYear: 8 },
+        });
+        if (zone === 'Invalid/Retained') {
+          expect(warn).toHaveBeenCalledWith(
+            { timeZone: zone },
+            expect.stringContaining('UTC'),
+          );
+        } else {
+          expect(warn).not.toHaveBeenCalled();
+        }
+      } finally {
+        warn.mockRestore();
+      }
     },
   );
 

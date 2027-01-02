@@ -218,6 +218,11 @@ describe('Email MFA lifecycle', () => {
       }),
     ).resolves.toMatchObject({
       session_id: issuedSessionId,
+      before: { identity: { password: '[REDACTED]' } },
+      after: {
+        identity: { password: '[REDACTED]' },
+        metadata: { last_sign_in: expect.any(String) },
+      },
       route: `${AUTH_ROOT}/sign-in/mfa/verify`,
     });
     expect(
@@ -400,6 +405,23 @@ describe('Email MFA lifecycle', () => {
         .getRepository(UserMfaSettingsEntity)
         .findOneByOrFail({ user: { id: user.id } }),
     ).toMatchObject({ enabled: false, disabled_at: expect.any(Date) });
+    const events = AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY];
+    for (const [event, enabled] of [
+      [events.MFA_ENABLED, true],
+      [events.MFA_DISABLED, false],
+    ] as const) {
+      const audit = await suite.dataSource
+        .getRepository(AuditEventEntity)
+        .findOneByOrFail({ event, subject_id: user.id });
+      expect(audit).toMatchObject({
+        before: { metadata: { mfa_enabled: !enabled } },
+        after: { metadata: { mfa_enabled: enabled } },
+        changes: {
+          metadata: { mfa_enabled: { before: !enabled, after: enabled } },
+        },
+      });
+      expect(audit.changes).not.toHaveProperty('identity.password');
+    }
 
     await authenticated.agent
       .patch(MFA_ROOT)

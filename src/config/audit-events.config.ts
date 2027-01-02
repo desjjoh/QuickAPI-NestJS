@@ -71,6 +71,7 @@ export enum IdentityAuditEvents {
   PROFILE_ADDRESS_REMOVED = 'identity.profile.address_removed',
 
   ADMIN_USER_UPDATED = 'identity.admin.user_updated',
+  ADMIN_USER_SESSIONS_REVOKED = 'identity.admin.user_sessions_revoked',
   ADMIN_USER_DELETED = 'identity.admin.user_deleted',
 }
 

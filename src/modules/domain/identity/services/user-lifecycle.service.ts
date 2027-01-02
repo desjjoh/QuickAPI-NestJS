@@ -22,6 +22,7 @@ import { IdentityReferenceService } from './identity-reference.service';
 import { UserService } from './user.service';
 import { EmailOutboxService } from '@/modules/system/email/services/email-outbox.service';
 import { IdempotencyService } from '@/modules/system/idempotency/services/idempotency.service';
+import { isSystemAdministrator } from '../policies/user-administration.policy';
 import { isUserDeleted } from '../policies/user-deletion.policy';
 import { ImageService } from '@/modules/domain/media/services/image.service';
 
@@ -83,9 +84,7 @@ export class UserLifecycleService {
     });
 
     if (isUserDeleted(current)) throw new NotFoundException('User not found.');
-    if (
-      current.roles?.some(({ key }) => key === ROLE_KEYS.SYSTEM_ADMINISTRATOR)
-    ) {
+    if (isSystemAdministrator(current)) {
       throw new ForbiddenException(
         'System Administrator accounts cannot be deleted.',
       );

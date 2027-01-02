@@ -15,7 +15,7 @@ import { AccountStatusEntity } from '@/modules/domain/identity/entities/accounts
 import { IpLocationService } from '@/modules/system/geolocation/services/ip-location.service';
 import { TokenService } from '@/modules/system/tokens/services/token.service';
 import { AuditEventEntity } from '@/modules/domain/audit/entities/audit-event.entity';
-import { AuditService } from '@/modules/domain/audit/services/audit.service';
+import { AuditRepository } from '@/modules/domain/audit/repositories/audit.repository';
 import {
   AUDIT_EVENT_MATRIX,
   AuditEventDomain,
@@ -102,7 +102,7 @@ describe('Authentication and session lifecycle', () => {
         .set('x-csrf-token', signedIn.csrf)
         .send({});
     const audit = jest
-      .spyOn(app.get(AuditService), 'record')
+      .spyOn(app.get(AuditRepository), 'insert')
       .mockRejectedValueOnce(new Error('audit unavailable'));
     const failed = await signOut().expect(500);
     expect(cookies(failed)).toEqual([]);
@@ -386,6 +386,18 @@ describe('Authentication and session lifecycle', () => {
         .getRepository(UserSessionEntity)
         .findOneByOrFail({ id: sessionId }),
     ).toMatchObject({ active: false, refresh: null });
+    const signOut = await suite.dataSource
+      .getRepository(AuditEventEntity)
+      .findOneByOrFail({
+        event: AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].SIGN_OUT_COMPLETED,
+        resource_id: sessionId,
+      });
+    expect(signOut).toMatchObject({
+      before: { active: true, refresh: '[REDACTED]' },
+      after: { active: false, refresh: '[REDACTED]' },
+      changes: { active: { before: true, after: false } },
+    });
+    expect(JSON.stringify(signOut)).not.toContain(refresh);
     const attackerCsrf = await request(app.getHttpServer())
       .get('/api/v1/security/csrf')
       .expect(200);
@@ -441,6 +453,9 @@ describe('Authentication and session lifecycle', () => {
     ).resolves.toMatchObject({
       resource_type: 'identity.session',
       resource_id: firstId,
+      before: { active: true, refresh: '[REDACTED]' },
+      after: { active: false, refresh: '[REDACTED]' },
+      changes: { active: { before: true, after: false } },
       session_id: secondId,
     });
   });
@@ -467,6 +482,18 @@ describe('Authentication and session lifecycle', () => {
     const rows = await suite.dataSource.getRepository(UserSessionEntity).find();
     expect(rows).toHaveLength(2);
     expect(rows.every((row) => !row.active && row.refresh === null)).toBe(true);
+    const ids = rows.map((row) => row.id).sort();
+    const revoked = await suite.dataSource
+      .getRepository(AuditEventEntity)
+      .findOneByOrFail({
+        event:
+          AUDIT_EVENT_MATRIX[AuditEventDomain.IDENTITY].ALL_SESSIONS_REVOKED,
+      });
+    expect(revoked).toMatchObject({
+      before: { sessions: ids },
+      after: { sessions: [] },
+      changes: { sessions: { removed_ids: ids, added_ids: [] } },
+    });
     await currentAgent
       .post(`${AUTH_ROOT}/refresh`)
       .set('x-csrf-token', current.csrf)
